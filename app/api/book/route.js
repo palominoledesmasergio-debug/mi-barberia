@@ -29,6 +29,22 @@ function getSupabaseClients(authHeader) {
   return { authClient, dbClient, hasServiceKey: Boolean(serviceKey) };
 }
 
+function getMadridDateStr(dateObj = new Date()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Madrid',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(dateObj);
+}
+
+function getMadridTomorrowDateStr() {
+  const todayStr = getMadridDateStr(new Date());
+  const probe = new Date(`${todayStr}T12:00:00Z`);
+  probe.setUTCDate(probe.getUTCDate() + 1);
+  return probe.toISOString().slice(0, 10);
+}
+
 function madridLocalToUtcIso(dateStr, timeStr) {
   const [year, month, day] = dateStr.split('-').map(Number);
   const [hour, minute] = timeStr.split(':').map(Number);
@@ -91,6 +107,7 @@ async function sendConfirmationEmail({
   endTime,
   appointmentId,
   originUrl,
+  isReminder = false,
 }) {
   const apiKey = process.env.BREVO_API_KEY;
   const senderEmail = process.env.BREVO_SENDER_EMAIL || BARBER_INFO.senderEmail;
@@ -117,15 +134,27 @@ async function sendConfirmationEmail({
   const googleCalUrl = buildGoogleCalendarLink({ serviceName, startTime, endTime });
   const appleCalUrl = `${originUrl}/api/ics?id=${encodeURIComponent(appointmentId)}`;
   const whatsappUrl = `https://wa.me/${BARBER_INFO.whatsappNumber}?text=${encodeURIComponent(
-    `Hola Sergio, acabo de reservar cita para el ${capitalDate} a las ${formattedTime}.`
+    isReminder
+      ? `Hola Sergio, te confirmo que nos vemos mañana a las ${formattedTime}.`
+      : `Hola Sergio, acabo de reservar cita para el ${capitalDate} a las ${formattedTime}.`
   )}`;
+
+  const badgeTitle = isReminder
+    ? 'Recordatorio de Cita · Mañana'
+    : 'Confirmación de Reserva';
+  const introText = isReminder
+    ? `Te recordamos que <strong>mañana</strong> tienes cita reservada en <strong>${BARBER_INFO.brandName}</strong>. Aquí tienes los detalles:`
+    : 'Tu cita ha quedado confirmada automáticamente. Aquí tienes los detalles de tu reserva:';
+  const subjectText = isReminder
+    ? `Recordatorio: Mañana tienes cita a las ${formattedTime} (${BARBER_INFO.brandName})`
+    : `Cita confirmada · ${capitalDate} a las ${formattedTime} (${BARBER_INFO.brandName})`;
 
   const htmlContent = `
     <div style="background-color:#000000;color:#FFFFFF;font-family:Arial,Helvetica,sans-serif;padding:32px 16px;">
       <div style="max-width:540px;margin:0 auto;background-color:#141414;border:1px solid #B8A36E;padding:32px 24px;">
         <div style="text-align:center;border-bottom:1px solid #2A2A2A;padding-bottom:20px;margin-bottom:24px;">
           <p style="color:#B8A36E;font-size:11px;letter-spacing:3px;text-transform:uppercase;margin:0 0 8px 0;">
-            Confirmación de Reserva
+            ${badgeTitle}
           </p>
           <h1 style="color:#FFFFFF;font-size:26px;letter-spacing:2px;margin:0;text-transform:uppercase;">
             ${BARBER_INFO.brandName}
@@ -136,7 +165,7 @@ async function sendConfirmationEmail({
           Hola <strong>${clientName}</strong>,
         </p>
         <p style="font-size:14px;color:#CCCCCC;line-height:1.6;margin:0 0 24px 0;">
-          Tu cita ha quedado confirmada automáticamente. Aquí tienes los detalles de tu reserva:
+          ${introText}
         </p>
 
         <div style="background-color:#1E1E1E;border:1px solid #2A2A2A;padding:18px;margin-bottom:24px;">
@@ -194,7 +223,7 @@ async function sendConfirmationEmail({
             name: clientName,
           },
         ],
-        subject: `Cita confirmada · ${capitalDate} a las ${formattedTime} (${BARBER_INFO.brandName})`,
+        subject: subjectText,
         htmlContent,
       }),
     });
@@ -393,6 +422,7 @@ export async function POST(req) {
     endTime: endTimeIso,
     appointmentId: inserted.id,
     originUrl,
+    isReminder: false,
   });
 
   return NextResponse.json(
@@ -414,6 +444,73 @@ export async function PATCH(req) {
   }
 
   const body = await req.json();
+
+  if (body.action === 'remind_tomorrow_all') {
+    const nowIso = new Date().toISOString();
+    const tomorrowStr = getMadridTomorrowDateStr();
+    const originUrl = new URL(req.url).origin;
+
+    const { data: upcoming, error: fetchErr } = await dbClient
+      .from('appointments')
+      .select('*, services(name, price, duration_minutes)')
+      .eq('status', 'confirmed')
+      .gte('start_time', nowIso)
+      .order('start_time', { ascending: true });
+
+    if (fetchErr) {
+      return NextResponse.json(
+        { error: 'Error consultando las citas de mañana.' },
+        { status: 500 }
+      );
+    }
+
+    const tomorrowAppts = (upcoming || []).filter(
+      (appt) => getMadridDateStr(new Date(appt.start_time)) === tomorrowStr
+    );
+
+    if (tomorrowAppts.length === 0) {
+      return NextResponse.json({
+        ok: true,
+        sentCount: 0,
+        totalTomorrow: 0,
+      });
+    }
+
+    const pendingAppts = tomorrowAppts.filter((a) => !a.reminder_sent);
+    const targets = pendingAppts.length > 0 ? pendingAppts : tomorrowAppts;
+
+    let sentCount = 0;
+
+    for (const appt of targets) {
+      if (appt.client_email) {
+        const sent = await sendConfirmationEmail({
+          toEmail: appt.client_email,
+          clientName: appt.client_name,
+          serviceName: appt.services?.name || 'Barbería',
+          servicePrice: appt.services?.price,
+          startTime: appt.start_time,
+          endTime: appt.end_time,
+          appointmentId: appt.id,
+          originUrl,
+          isReminder: true,
+        });
+        if (sent) {
+          sentCount += 1;
+        }
+      }
+
+      await dbClient
+        .from('appointments')
+        .update({ reminder_sent: true })
+        .eq('id', appt.id);
+    }
+
+    return NextResponse.json({
+      ok: true,
+      sentCount,
+      totalTomorrow: tomorrowAppts.length,
+    });
+  }
 
   if (body.action === 'reschedule') {
     const { appointmentId, newDate, newTime } = body;
