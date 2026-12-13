@@ -20,17 +20,25 @@ function isAdminEmail(email) {
   if (!email) return false;
   const normalized = email.trim().toLowerCase();
   const ownerEmail = (process.env.GOOGLE_CALENDAR_ID || '').trim().toLowerCase();
-  return normalized === ownerEmail || normalized === 'sergioo.barber@gmail.com';
+  const extraAdmins = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+
+  return (
+    normalized === 'sergioo.barber@gmail.com' ||
+    normalized === ownerEmail ||
+    extraAdmins.includes(normalized)
+  );
 }
 
-// Leer horario activo (público para clientes y barbero)
 export async function GET() {
   try {
     const { data, error } = await supabaseAdmin
       .from('barber_settings')
-      .select('*')
-      .eq('id', 'default')
-      .single();
+      .select('weekly_schedule, date_overrides')
+      .limit(1)
+      .maybeSingle();
 
     if (error || !data) {
       return NextResponse.json({
@@ -51,37 +59,70 @@ export async function GET() {
   }
 }
 
-// Guardar cambios de horario y días extra (solo barbero)
 export async function POST(request) {
   try {
     const authHeader = request.headers.get('authorization');
     if (!authHeader) {
-      return NextResponse.json({ error: 'No autorizado.' }, { status: 401 });
+      return NextResponse.json({ error: 'No autorizado. Inicia sesión.' }, { status: 401 });
     }
 
     const token = authHeader.replace('Bearer ', '');
-    const { data: userData } = await supabaseAdmin.auth.getUser(token);
-    if (!userData?.user || !isAdminEmail(userData.user.email)) {
-      return NextResponse.json({ error: 'Acceso denegado.' }, { status: 403 });
+    const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(token);
+    if (userErr || !userData?.user || !isAdminEmail(userData.user.email)) {
+      return NextResponse.json(
+        { error: 'Acceso denegado: tu cuenta no tiene permisos de barbero.' },
+        { status: 403 }
+      );
     }
 
     const body = await request.json();
     const weekly_schedule = body.weekly_schedule || DEFAULT_WEEKLY_SCHEDULE;
     const date_overrides = Array.isArray(body.date_overrides) ? body.date_overrides : [];
 
-    const { error } = await supabaseAdmin.from('barber_settings').upsert({
-      id: 'default',
-      weekly_schedule,
-      date_overrides,
-      updated_at: new Date().toISOString(),
-    });
+    // Guardamos usando id = 'default'
+    let { error } = await supabaseAdmin.from('barber_settings').upsert(
+      {
+        id: 'default',
+        weekly_schedule,
+        date_overrides,
+      },
+      { onConflict: 'id' }
+    );
+
+    // Si la tabla en Supabase se creó con id numérico en vez de texto, usamos id = 1
+    if (error && error.code === '22P02') {
+      const retry = await supabaseAdmin.from('barber_settings').upsert(
+        {
+          id: 1,
+          weekly_schedule,
+          date_overrides,
+        },
+        { onConflict: 'id' }
+      );
+      error = retry.error;
+    }
 
     if (error) {
-      return NextResponse.json({ error: 'No se pudo guardar el horario.' }, { status: 500 });
+      if (error.code === '42P01' || error.code === 'PGRST205') {
+        return NextResponse.json(
+          {
+            error:
+              'Falta crear la tabla barber_settings en Supabase. Ejecuta el SQL de 5 líneas en SQL Editor.',
+          },
+          { status: 500 }
+        );
+      }
+      return NextResponse.json(
+        { error: `Error de Supabase al guardar: ${error.message}` },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json({ success: true });
-  } catch {
-    return NextResponse.json({ error: 'Error interno guardando horarios.' }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: `Error interno: ${err?.message || 'desconocido'}` },
+      { status: 500 }
+    );
   }
 }
