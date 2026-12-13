@@ -12,7 +12,6 @@ const BARBER_INFO = {
   address: 'Alcalá la Real, Jaén (23680)',
   mainEmail: 'palominoledesmasergio@gmail.com',
   notificationEmail: 'sergiobarbero1207@gmail.com',
-  senderEmail: 'sergiobarber1207@gmail.com',
   whatsappNumber: '34644720925',
 };
 
@@ -221,6 +220,88 @@ function buildGoogleCalendarLink({ serviceName, startTime, endTime }) {
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
+async function sendBrevoEmail({
+  toEmail,
+  toName,
+  subject,
+  htmlContent,
+  replyToEmail,
+  replyToName,
+}) {
+  const apiKey = process.env.BREVO_API_KEY;
+  if (!apiKey) {
+    return {
+      ok: false,
+      error: 'Falta la variable BREVO_API_KEY en Vercel.',
+    };
+  }
+  if (!toEmail) {
+    return {
+      ok: false,
+      error: 'Falta el correo de destino.',
+    };
+  }
+
+  const candidateSenders = Array.from(
+    new Set(
+      [process.env.BREVO_SENDER_EMAIL, BARBER_INFO.mainEmail]
+        .map((e) => (e || '').trim())
+        .filter(Boolean)
+    )
+  );
+
+  let lastError = 'Error desconocido al enviar el correo.';
+
+  for (const senderEmail of candidateSenders) {
+    try {
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'api-key': apiKey,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          sender: {
+            name: BARBER_INFO.brandName,
+            email: senderEmail,
+          },
+          replyTo: {
+            email: replyToEmail || BARBER_INFO.mainEmail,
+            name: replyToName || BARBER_INFO.brandName,
+          },
+          to: [
+            {
+              email: toEmail,
+              name: toName || 'Cliente',
+            },
+          ],
+          subject,
+          htmlContent,
+        }),
+      });
+
+      if (res.ok) {
+        return { ok: true, error: null };
+      }
+
+      const rawText = await res.text();
+      try {
+        const parsed = JSON.parse(rawText);
+        lastError = parsed.message || rawText;
+      } catch {
+        lastError = rawText;
+      }
+      console.error(`Brevo fallo con remitente ${senderEmail}:`, lastError);
+    } catch (err) {
+      lastError = err?.message || 'Error de red conectando con Brevo.';
+      console.error('Excepción enviando email con Brevo:', err);
+    }
+  }
+
+  return { ok: false, error: lastError };
+}
+
 async function sendConfirmationEmail({
   toEmail,
   clientName,
@@ -232,13 +313,6 @@ async function sendConfirmationEmail({
   originUrl,
   isReminder = false,
 }) {
-  const apiKey = process.env.BREVO_API_KEY;
-  const senderEmail = process.env.BREVO_SENDER_EMAIL || BARBER_INFO.senderEmail;
-
-  if (!apiKey || !toEmail) {
-    return false;
-  }
-
   const dateObj = new Date(startTime);
   const formattedDate = dateObj.toLocaleDateString('es-ES', {
     timeZone: 'Europe/Madrid',
@@ -323,45 +397,14 @@ async function sendConfirmationEmail({
     </div>
   `;
 
-  try {
-    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'api-key': apiKey,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        sender: {
-          name: BARBER_INFO.brandName,
-          email: senderEmail,
-        },
-        replyTo: {
-          email: BARBER_INFO.mainEmail,
-          name: BARBER_INFO.brandName,
-        },
-        to: [
-          {
-            email: toEmail,
-            name: clientName,
-          },
-        ],
-        subject: subjectText,
-        htmlContent,
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error('Error enviando email con Brevo:', errText);
-      return false;
-    }
-
-    return true;
-  } catch (err) {
-    console.error('Excepción enviando email:', err);
-    return false;
-  }
+  return sendBrevoEmail({
+    toEmail,
+    toName: clientName,
+    subject: subjectText,
+    htmlContent,
+    replyToEmail: BARBER_INFO.mainEmail,
+    replyToName: BARBER_INFO.brandName,
+  });
 }
 
 async function sendBarberBookingNotification({
@@ -372,15 +415,8 @@ async function sendBarberBookingNotification({
   servicePrice,
   startTime,
   originUrl,
+  isTest = false,
 }) {
-  const apiKey = process.env.BREVO_API_KEY;
-  const senderEmail = process.env.BREVO_SENDER_EMAIL || BARBER_INFO.senderEmail;
-  const targetEmail = BARBER_INFO.notificationEmail;
-
-  if (!apiKey || !targetEmail) {
-    return false;
-  }
-
   const dateObj = new Date(startTime);
   const formattedDate = dateObj.toLocaleDateString('es-ES', {
     timeZone: 'Europe/Madrid',
@@ -410,7 +446,7 @@ async function sendBarberBookingNotification({
       <div style="max-width:540px;margin:0 auto;background-color:#141414;border:1px solid #B8A36E;padding:32px 24px;">
         <div style="text-align:center;border-bottom:1px solid #2A2A2A;padding-bottom:20px;margin-bottom:24px;">
           <p style="color:#B8A36E;font-size:11px;letter-spacing:3px;text-transform:uppercase;margin:0 0 8px 0;">
-            Nueva Cita Reservada
+            ${isTest ? 'Prueba de Notificación' : 'Nueva Cita Reservada'}
           </p>
           <h1 style="color:#FFFFFF;font-size:26px;letter-spacing:2px;margin:0;text-transform:uppercase;">
             ${BARBER_INFO.brandName}
@@ -418,7 +454,11 @@ async function sendBarberBookingNotification({
         </div>
 
         <p style="font-size:15px;color:#CCCCCC;line-height:1.6;margin:0 0 20px 0;">
-          Un cliente acaba de reservar una cita desde la web. Aquí tienes todos sus datos:
+          ${
+            isTest
+              ? 'Este es un correo de prueba para confirmar que las notificaciones de nuevas citas te llegan correctamente a <strong>sergiobarbero1207@gmail.com</strong>:'
+              : 'Un cliente acaba de reservar una cita desde la web. Aquí tienes todos sus datos:'
+          }
         </p>
 
         <div style="background-color:#1E1E1E;border:1px solid #2A2A2A;padding:18px;margin-bottom:24px;">
@@ -458,45 +498,16 @@ async function sendBarberBookingNotification({
     </div>
   `;
 
-  try {
-    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: {
-        accept: 'application/json',
-        'api-key': apiKey,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        sender: {
-          name: BARBER_INFO.brandName,
-          email: senderEmail,
-        },
-        replyTo: {
-          email: clientEmail || BARBER_INFO.mainEmail,
-          name: clientName,
-        },
-        to: [
-          {
-            email: targetEmail,
-            name: 'Sergio Barber',
-          },
-        ],
-        subject: `Nueva cita: ${clientName} · ${capitalDate} a las ${formattedTime}`,
-        htmlContent,
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error('Error enviando notificación al barbero con Brevo:', errText);
-      return false;
-    }
-
-    return true;
-  } catch (err) {
-    console.error('Excepción enviando notificación al barbero:', err);
-    return false;
-  }
+  return sendBrevoEmail({
+    toEmail: BARBER_INFO.notificationEmail,
+    toName: 'Sergio Barber',
+    subject: isTest
+      ? `Prueba de aviso · ${BARBER_INFO.brandName}`
+      : `Nueva cita: ${clientName} · ${capitalDate} a las ${formattedTime}`,
+    htmlContent,
+    replyToEmail: clientEmail || BARBER_INFO.mainEmail,
+    replyToName: clientName,
+  });
 }
 
 export async function GET(req) {
@@ -694,7 +705,7 @@ export async function POST(req) {
   };
 
   const originUrl = new URL(req.url).origin;
-  const [emailSent, barberNotified] = await Promise.all([
+  const [clientRes, barberRes] = await Promise.all([
     sendConfirmationEmail({
       toEmail: user.email,
       clientName,
@@ -714,14 +725,16 @@ export async function POST(req) {
       servicePrice: service.price,
       startTime: startTimeIso,
       originUrl,
+      isTest: false,
     }),
   ]);
 
   return NextResponse.json(
     {
       appointment: appointmentWithService,
-      emailSent,
-      barberNotified,
+      emailSent: clientRes.ok,
+      barberNotified: barberRes.ok,
+      barberNotificationError: barberRes.error,
       calendarSynced: Boolean(googleEventId),
     },
     { status: 201 }
@@ -741,6 +754,29 @@ export async function PATCH(req) {
   }
 
   const body = await req.json();
+
+  if (body.action === 'test_notification') {
+    const originUrl = new URL(req.url).origin;
+    const testRes = await sendBarberBookingNotification({
+      clientName: 'Cliente de Prueba',
+      clientPhone: '644 720 925',
+      clientEmail: user.email || BARBER_INFO.mainEmail,
+      serviceName: 'Corte de pelo',
+      servicePrice: 10,
+      startTime: new Date().toISOString(),
+      originUrl,
+      isTest: true,
+    });
+
+    if (!testRes.ok) {
+      return NextResponse.json(
+        { ok: false, error: testRes.error },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({ ok: true });
+  }
 
   if (body.action === 'sync_missing_calendar') {
     const nowIso = new Date().toISOString();
@@ -840,7 +876,7 @@ export async function PATCH(req) {
           originUrl,
           isReminder: true,
         });
-        if (sent) {
+        if (sent.ok) {
           sentCount += 1;
         }
       }
