@@ -1,526 +1,467 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { google } from 'googleapis';
 
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+const ADMIN_EMAILS = [
+  'sergioo.barber@gmail.com',
+  ...(process.env.ADMIN_EMAIL ? [process.env.ADMIN_EMAIL] : []),
+].map((e) => e.toLowerCase());
 
-const DEFAULT_WEEKLY_SCHEDULE = {
-  '1': { enabled: false, start: '16:15', end: '20:00' },
-  '2': { enabled: false, start: '16:15', end: '20:00' },
-  '3': { enabled: false, start: '16:15', end: '20:00' },
-  '4': { enabled: false, start: '16:15', end: '20:00' },
-  '5': { enabled: true, start: '16:15', end: '20:00' },
-  '6': { enabled: true, start: '10:00', end: '13:45' },
-  '0': { enabled: false, start: '10:00', end: '13:45' },
+const BARBER_INFO = {
+  brandName: 'SERGIO BARBER',
+  address: 'Alcalá la Real, Jaén (23680)',
+  whatsappNumber: '34600000000', // Pon tu teléfono con 34 delante, sin espacios ni +
 };
 
-function isAdminEmail(email) {
-  if (!email) return false;
-  const normalized = email.trim().toLowerCase();
-  const ownerEmail = (process.env.GOOGLE_CALENDAR_ID || '').trim().toLowerCase();
-  return normalized === ownerEmail || normalized === 'sergioo.barber@gmail.com';
+function getSupabaseClients(authHeader) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  const authClient = createClient(url, anonKey, {
+    global: {
+      headers: authHeader ? { Authorization: authHeader } : {},
+    },
+  });
+
+  const dbClient = serviceKey ? createClient(url, serviceKey) : authClient;
+  return { authClient, dbClient };
 }
 
-function getMadridOffset(dateStr) {
-  const probe = new Date(`${dateStr}T12:00:00Z`);
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Europe/Madrid',
-    timeZoneName: 'shortOffset',
-  }).formatToParts(probe);
-  const tzPart = parts.find((p) => p.type === 'timeZoneName')?.value || 'GMT+1';
-  const match = tzPart.match(/GMT([+-]\d+)/);
-  const hours = match ? parseInt(match[1], 10) : 1;
-  const sign = hours >= 0 ? '+' : '-';
-  const abs = String(Math.abs(hours)).padStart(2, '0');
-  return `${sign}${abs}:00`;
-}
+function madridLocalToUtcIso(dateStr, timeStr) {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const [hour, minute] = timeStr.split(':').map(Number);
 
-function getTodayStartIsoMadrid() {
-  const todayStr = new Intl.DateTimeFormat('en-CA', {
+  const utcGuess = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
+  const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/Madrid',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date());
-  const offset = getMadridOffset(todayStr);
-  return `${todayStr}T00:00:00${offset}`;
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(utcGuess);
+
+  const getPart = (type) => Number(parts.find((p) => p.type === type)?.value || 0);
+  const madridAsUtc = Date.UTC(
+    getPart('year'),
+    getPart('month') - 1,
+    getPart('day'),
+    getPart('hour'),
+    getPart('minute'),
+    0
+  );
+
+  const offsetMs = madridAsUtc - utcGuess.getTime();
+  return new Date(utcGuess.getTime() - offsetMs).toISOString();
 }
 
-function getCalendarClient() {
-  const privateKey = (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
-  const auth = new google.auth.JWT({
-    email: process.env.GOOGLE_CLIENT_EMAIL,
-    key: privateKey,
-    scopes: ['https://www.googleapis.com/auth/calendar'],
+function getMadridHHMM(isoString) {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Madrid',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(new Date(isoString));
+}
+
+function buildGoogleCalendarLink({ serviceName, startTime, endTime }) {
+  const formatUtc = (iso) =>
+    new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: `Cita en ${BARBER_INFO.brandName} · ${serviceName}`,
+    dates: `${formatUtc(startTime)}/${formatUtc(endTime)}`,
+    details: `Reserva confirmada en ${BARBER_INFO.brandName}.`,
+    location: BARBER_INFO.address,
   });
-  return google.calendar({ version: 'v3', auth });
+
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
-async function isDateOpenForBooking(dateStr) {
-  const probe = new Date(`${dateStr}T12:00:00Z`);
-  const dowKey = String(probe.getUTCDay());
+async function sendConfirmationEmail({
+  toEmail,
+  clientName,
+  serviceName,
+  servicePrice,
+  startTime,
+  endTime,
+  appointmentId,
+  originUrl,
+}) {
+  const apiKey = process.env.BREVO_API_KEY;
+  const senderEmail = process.env.BREVO_SENDER_EMAIL || 'sergioo.barber@gmail.com';
 
-  const { data } = await supabaseAdmin
-    .from('barber_settings')
-    .select('weekly_schedule, date_overrides')
-    .limit(1)
-    .maybeSingle();
-
-  const weekly = data?.weekly_schedule || DEFAULT_WEEKLY_SCHEDULE;
-  const overrides = Array.isArray(data?.date_overrides) ? data.date_overrides : [];
-
-  const exactOverride = overrides.find((item) => item && item.date === dateStr);
-  if (exactOverride) {
-    return exactOverride.enabled !== false;
+  if (!apiKey || !toEmail) {
+    return false;
   }
 
-  return Boolean(weekly[dowKey]?.enabled);
+  const dateObj = new Date(startTime);
+  const formattedDate = dateObj.toLocaleDateString('es-ES', {
+    timeZone: 'Europe/Madrid',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  const capitalDate = formattedDate.charAt(0).toUpperCase() + formattedDate.slice(1);
+  const formattedTime = getMadridHHMM(startTime);
+  const priceText =
+    servicePrice !== undefined && servicePrice !== null
+      ? `${Number(servicePrice).toFixed(2).replace('.', ',')} €`
+      : '';
+
+  const googleCalUrl = buildGoogleCalendarLink({ serviceName, startTime, endTime });
+  const appleCalUrl = `${originUrl}/api/ics?id=${encodeURIComponent(appointmentId)}`;
+  const whatsappUrl = `https://wa.me/${BARBER_INFO.whatsappNumber}?text=${encodeURIComponent(
+    `Hola Sergio, acabo de reservar cita para el ${capitalDate} a las ${formattedTime}.`
+  )}`;
+
+  const htmlContent = `
+    <div style="background-color:#000000;color:#FFFFFF;font-family:Arial,Helvetica,sans-serif;padding:32px 16px;">
+      <div style="max-width:540px;margin:0 auto;background-color:#141414;border:1px solid #B8A36E;padding:32px 24px;">
+        <div style="text-align:center;border-bottom:1px solid #2A2A2A;padding-bottom:20px;margin-bottom:24px;">
+          <p style="color:#B8A36E;font-size:11px;letter-spacing:3px;text-transform:uppercase;margin:0 0 8px 0;">
+            Confirmación de Reserva
+          </p>
+          <h1 style="color:#FFFFFF;font-size:26px;letter-spacing:2px;margin:0;text-transform:uppercase;">
+            ${BARBER_INFO.brandName}
+          </h1>
+        </div>
+
+        <p style="font-size:16px;color:#FFFFFF;margin:0 0 14px 0;">
+          Hola <strong>${clientName}</strong>,
+        </p>
+        <p style="font-size:14px;color:#CCCCCC;line-height:1.6;margin:0 0 24px 0;">
+          Tu cita ha quedado confirmada automáticamente. Aquí tienes los detalles de tu reserva:
+        </p>
+
+        <div style="background-color:#1E1E1E;border:1px solid #2A2A2A;padding:18px;margin-bottom:24px;">
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Servicio:</strong> ${serviceName} ${priceText ? `(${priceText})` : ''}
+          </p>
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Día:</strong> ${capitalDate}
+          </p>
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Hora:</strong> ${formattedTime} (45 min)
+          </p>
+          <p style="margin:0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Ubicación:</strong> ${BARBER_INFO.address}
+          </p>
+        </div>
+
+        <div style="text-align:center;margin-bottom:24px;">
+          <a href="${googleCalUrl}" style="display:inline-block;background-color:#B8A36E;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:13px;padding:14px 20px;text-transform:uppercase;letter-spacing:1px;margin:4px;">
+            Añadir a Google Calendar
+          </a>
+          <a href="${appleCalUrl}" style="display:inline-block;background-color:transparent;color:#B8A36E;border:1px solid #B8A36E;text-decoration:none;font-weight:bold;font-size:13px;padding:13px 20px;text-transform:uppercase;letter-spacing:1px;margin:4px;">
+            Apple Calendar
+          </a>
+        </div>
+
+        <p style="font-size:12px;color:#8E8E8E;line-height:1.5;text-align:center;border-top:1px solid #2A2A2A;padding-top:18px;margin:0;">
+          Si necesitas modificar o cancelar tu cita, puedes hacerlo desde la web o escribiendo por
+          <a href="${whatsappUrl}" style="color:#B8A36E;text-decoration:underline;">WhatsApp</a>.
+        </p>
+      </div>
+    </div>
+  `;
+
+  try {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'api-key': apiKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: {
+          name: BARBER_INFO.brandName,
+          email: senderEmail,
+        },
+        to: [
+          {
+            email: toEmail,
+            name: clientName,
+          },
+        ],
+        subject: `Cita confirmada · ${capitalDate} a las ${formattedTime} (${BARBER_INFO.brandName})`,
+        htmlContent,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error('Error enviando email con Brevo:', errText);
+      return false;
+    }
+
+    return true;
+  } catch (err) {
+    console.error('Excepción enviando email:', err);
+    return false;
+  }
 }
 
-export async function GET(request) {
-  try {
-    const { searchParams } = new URL(request.url);
-    const isAdminQuery = searchParams.get('admin') === 'true';
+export async function GET(req) {
+  const { searchParams } = new URL(req.url);
+  const authHeader = req.headers.get('authorization');
+  const { authClient, dbClient } = getSupabaseClients(authHeader);
 
-    if (isAdminQuery) {
-      const authHeader = request.headers.get('authorization');
-      if (!authHeader) {
-        return NextResponse.json({ isAdmin: false }, { status: 401 });
-      }
+  if (searchParams.get('admin') === 'true') {
+    const {
+      data: { user },
+    } = await authClient.auth.getUser();
 
-      const token = authHeader.replace('Bearer ', '');
-      const { data: userData } = await supabaseAdmin.auth.getUser(token);
-      if (!userData?.user || !isAdminEmail(userData.user.email)) {
-        return NextResponse.json({ isAdmin: false }, { status: 403 });
-      }
+    if (!user || !ADMIN_EMAILS.includes((user.email || '').toLowerCase())) {
+      return NextResponse.json({ isAdmin: false }, { status: 200 });
+    }
 
-      const todayStartIso = getTodayStartIsoMadrid();
+    const nowIso = new Date().toISOString();
 
-      const { data: upcoming } = await supabaseAdmin
+    const [{ data: upcoming }, { data: clientCancelled }] = await Promise.all([
+      dbClient
         .from('appointments')
         .select('*, services(name, price, duration_minutes)')
         .eq('status', 'confirmed')
-        .gte('start_time', todayStartIso)
-        .order('start_time', { ascending: true });
-
-      const { data: clientCancelled } = await supabaseAdmin
+        .gte('start_time', nowIso)
+        .order('start_time', { ascending: true }),
+      dbClient
         .from('appointments')
-        .select('*, services(name, price)')
+        .select('*, services(name, price, duration_minutes)')
         .eq('status', 'cancelled')
         .eq('cancelled_by', 'client')
-        .eq('admin_seen', false)
-        .order('start_time', { ascending: true });
+        .gte('start_time', nowIso)
+        .order('start_time', { ascending: true }),
+    ]);
 
-      return NextResponse.json({
-        isAdmin: true,
-        upcoming: upcoming || [],
-        clientCancelled: clientCancelled || [],
-      });
-    }
-
-    const date = searchParams.get('date');
-    if (!date) {
-      return NextResponse.json({ bookedSlots: [] });
-    }
-
-    const offset = getMadridOffset(date);
-    const dayStart = `${date}T00:00:00${offset}`;
-    const dayEnd = `${date}T23:59:59${offset}`;
-
-    const { data, error } = await supabaseAdmin
-      .from('appointments')
-      .select('start_time')
-      .eq('status', 'confirmed')
-      .gte('start_time', dayStart)
-      .lte('start_time', dayEnd);
-
-    if (error) {
-      return NextResponse.json({ bookedSlots: [] });
-    }
-
-    const bookedSlots = (data || []).map((row) => {
-      const formatter = new Intl.DateTimeFormat('en-GB', {
-        timeZone: 'Europe/Madrid',
-        hour: '2-digit',
-        minute: '2-digit',
-        hourCycle: 'h23',
-      });
-      return formatter.format(new Date(row.start_time));
+    return NextResponse.json({
+      isAdmin: true,
+      upcoming: upcoming || [],
+      clientCancelled: clientCancelled || [],
     });
+  }
 
-    return NextResponse.json({ bookedSlots });
-  } catch {
+  const date = searchParams.get('date');
+  if (!date) {
     return NextResponse.json({ bookedSlots: [] });
   }
+
+  const dayStartIso = madridLocalToUtcIso(date, '00:00');
+  const dayEndIso = madridLocalToUtcIso(date, '23:59');
+
+  const { data: appts } = await dbClient
+    .from('appointments')
+    .select('start_time')
+    .eq('status', 'confirmed')
+    .gte('start_time', dayStartIso)
+    .lte('start_time', dayEndIso);
+
+  const bookedSlots = (appts || []).map((row) => getMadridHHMM(row.start_time));
+  return NextResponse.json({ bookedSlots });
 }
 
-export async function POST(request) {
-  try {
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader) {
-      return NextResponse.json({ error: 'Inicia sesión con Google primero.' }, { status: 401 });
-    }
+export async function POST(req) {
+  const authHeader = req.headers.get('authorization');
+  const { authClient, dbClient } = getSupabaseClients(authHeader);
 
-    const token = authHeader.replace('Bearer ', '');
-    const { data: userData, error: userError } = await supabaseAdmin.auth.getUser(token);
+  const {
+    data: { user },
+    error: authError,
+  } = await authClient.auth.getUser();
 
-    if (userError || !userData?.user) {
-      return NextResponse.json({ error: 'Sesión no válida. Vuelve a entrar con Google.' }, { status: 401 });
-    }
-
-    const body = await request.json();
-    const { serviceId, date, time, clientPhone } = body;
-
-    const cleanPhone = (clientPhone || '').trim();
-    const digitsOnly = cleanPhone.replace(/\D/g, '');
-    if (!cleanPhone || digitsOnly.length < 9) {
-      return NextResponse.json(
-        { error: 'El número de teléfono es obligatorio (mínimo 9 dígitos).' },
-        { status: 400 }
-      );
-    }
-
-    if (!serviceId || !date || !time) {
-      return NextResponse.json({ error: 'Faltan datos de servicio, día u hora.' }, { status: 400 });
-    }
-
-    const isOpen = await isDateOpenForBooking(date);
-    if (!isOpen) {
-      return NextResponse.json(
-        { error: 'Este día no está disponible para reservas (cerrado por la barbería).' },
-        { status: 400 }
-      );
-    }
-
-    const { data: service, error: serviceError } = await supabaseAdmin
-      .from('services')
-      .select('*')
-      .eq('id', serviceId)
-      .single();
-
-    if (serviceError || !service) {
-      return NextResponse.json({ error: 'Servicio no encontrado.' }, { status: 404 });
-    }
-
-    const offset = getMadridOffset(date);
-    const startIso = `${date}T${time}:00${offset}`;
-    const startDate = new Date(startIso);
-    const endDate = new Date(startDate.getTime() + (service.duration_minutes || 45) * 60000);
-
-    const { data: existing } = await supabaseAdmin
-      .from('appointments')
-      .select('id')
-      .eq('status', 'confirmed')
-      .eq('start_time', startDate.toISOString());
-
-    if (existing && existing.length > 0) {
-      return NextResponse.json(
-        { error: 'Esa hora acaba de reservarse. Elige otra disponible.' },
-        { status: 409 }
-      );
-    }
-
-    const clientName =
-      userData.user.user_metadata?.full_name ||
-      userData.user.email?.split('@')[0] ||
-      'Cliente';
-    const clientEmail = userData.user.email || '';
-
-    let googleEventId = null;
-    try {
-      const calendar = getCalendarClient();
-      const eventRes = await calendar.events.insert({
-        calendarId: process.env.GOOGLE_CALENDAR_ID,
-        requestBody: {
-          summary: `${service.name} - ${clientName} (${cleanPhone})`,
-          description: [
-            `Servicio: ${service.name} (${service.price} €)`,
-            `Cliente: ${clientName}`,
-            `Teléfono: ${cleanPhone}`,
-            `Email: ${clientEmail}`,
-          ].join('\n'),
-          start: {
-            dateTime: startDate.toISOString(),
-            timeZone: 'Europe/Madrid',
-          },
-          end: {
-            dateTime: endDate.toISOString(),
-            timeZone: 'Europe/Madrid',
-          },
-        },
-      });
-      googleEventId = eventRes.data.id || null;
-    } catch (calErr) {
-      console.error('Error Google Calendar:', calErr);
-    }
-
-    const { data: inserted, error: insertError } = await supabaseAdmin
-      .from('appointments')
-      .insert({
-        user_id: userData.user.id,
-        client_name: clientName,
-        client_email: clientEmail,
-        client_phone: cleanPhone,
-        service_id: service.id,
-        start_time: startDate.toISOString(),
-        end_time: endDate.toISOString(),
-        google_event_id: googleEventId,
-        status: 'confirmed',
-      })
-      .select()
-      .single();
-
-    if (insertError) {
-      return NextResponse.json({ error: 'No se pudo guardar la cita en la base de datos.' }, { status: 500 });
-    }
-
-    return NextResponse.json({ success: true, appointment: inserted });
-  } catch (err) {
-    console.error(err);
-    return NextResponse.json({ error: 'Error interno al procesar la reserva.' }, { status: 500 });
+  if (authError || !user) {
+    return NextResponse.json({ error: 'Debes iniciar sesión con Google.' }, { status: 401 });
   }
+
+  const body = await req.json();
+  const { serviceId, date, time, clientPhone } = body;
+
+  if (!serviceId || !date || !time || !clientPhone) {
+    return NextResponse.json(
+      { error: 'Faltan datos obligatorios para la reserva.' },
+      { status: 400 }
+    );
+  }
+
+  const digits = String(clientPhone).replace(/\D/g, '');
+  if (digits.length < 9) {
+    return NextResponse.json(
+      { error: 'El teléfono debe tener al menos 9 dígitos.' },
+      { status: 400 }
+    );
+  }
+
+  const { data: service } = await dbClient
+    .from('services')
+    .select('*')
+    .eq('id', serviceId)
+    .single();
+
+  if (!service) {
+    return NextResponse.json({ error: 'Servicio no encontrado.' }, { status: 404 });
+  }
+
+  const startTimeIso = madridLocalToUtcIso(date, time);
+  const durationMins = Number(service.duration_minutes) || 45;
+  const endTimeIso = new Date(
+    new Date(startTimeIso).getTime() + durationMins * 60000
+  ).toISOString();
+
+  // Comprobar que el hueco sigue libre
+  const { data: existing } = await dbClient
+    .from('appointments')
+    .select('id')
+    .eq('status', 'confirmed')
+    .eq('start_time', startTimeIso);
+
+  if (existing && existing.length > 0) {
+    return NextResponse.json(
+      { error: 'Esa hora ya acaba de ser reservada. Elige otra.' },
+      { status: 409 }
+    );
+  }
+
+  const clientName =
+    user.user_metadata?.full_name ||
+    user.user_metadata?.name ||
+    (user.email ? user.email.split('@')[0] : 'Cliente');
+
+  const { data: inserted, error: insertError } = await dbClient
+    .from('appointments')
+    .insert({
+      user_id: user.id,
+      service_id: serviceId,
+      client_name: clientName,
+      client_phone: String(clientPhone).trim(),
+      start_time: startTimeIso,
+      end_time: endTimeIso,
+      status: 'confirmed',
+    })
+    .select('*, services(name, price, duration_minutes)')
+    .single();
+
+  if (insertError) {
+    return NextResponse.json(
+      { error: 'No se pudo guardar la reserva en la base de datos.' },
+      { status: 500 }
+    );
+  }
+
+  const originUrl = new URL(req.url).origin;
+  const emailSent = await sendConfirmationEmail({
+    toEmail: user.email,
+    clientName,
+    serviceName: service.name,
+    servicePrice: service.price,
+    startTime: startTimeIso,
+    endTime: endTimeIso,
+    appointmentId: inserted.id,
+    originUrl,
+  });
+
+  return NextResponse.json({ appointment: inserted, emailSent }, { status: 201 });
 }
 
-export async function DELETE(request) {
-  try {
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader) {
-      return NextResponse.json({ error: 'No autorizado.' }, { status: 401 });
+export async function PATCH(req) {
+  const authHeader = req.headers.get('authorization');
+  const { authClient, dbClient } = getSupabaseClients(authHeader);
+
+  const {
+    data: { user },
+  } = await authClient.auth.getUser();
+
+  if (!user || !ADMIN_EMAILS.includes((user.email || '').toLowerCase())) {
+    return NextResponse.json({ error: 'No autorizado.' }, { status: 403 });
+  }
+
+  const body = await req.json();
+
+  if (body.action === 'reschedule') {
+    const { appointmentId, newDate, newTime } = body;
+    if (!appointmentId || !newDate || !newTime) {
+      return NextResponse.json({ error: 'Faltan fecha u hora nueva.' }, { status: 400 });
     }
 
-    const token = authHeader.replace('Bearer ', '');
-    const { data: userData } = await supabaseAdmin.auth.getUser(token);
-    if (!userData?.user) {
-      return NextResponse.json({ error: 'Sesión no válida.' }, { status: 401 });
-    }
-
-    const { searchParams } = new URL(request.url);
-    const id = searchParams.get('id');
-    const byParam = searchParams.get('by');
-    if (!id) {
-      return NextResponse.json({ error: 'ID de cita requerido.' }, { status: 400 });
-    }
-
-    const callerIsAdmin = isAdminEmail(userData.user.email);
-    const cancelledByBarber = callerIsAdmin && byParam === 'barber';
-
-    let query = supabaseAdmin
+    const { data: currentAppt } = await dbClient
       .from('appointments')
-      .select('*, services(name)')
-      .eq('id', id);
+      .select('*, services(name, price, duration_minutes)')
+      .eq('id', appointmentId)
+      .single();
 
-    if (!callerIsAdmin) {
-      query = query.eq('user_id', userData.user.id);
-    }
-
-    const { data: appt } = await query.single();
-
-    if (!appt) {
+    if (!currentAppt) {
       return NextResponse.json({ error: 'Cita no encontrada.' }, { status: 404 });
     }
 
-    const calendar = getCalendarClient();
+    const newStartIso = madridLocalToUtcIso(newDate, newTime);
+    const durationMins = Number(currentAppt.services?.duration_minutes) || 45;
+    const newEndIso = new Date(
+      new Date(newStartIso).getTime() + durationMins * 60000
+    ).toISOString();
 
-    if (appt.google_event_id) {
-      try {
-        await calendar.events.delete({
-          calendarId: process.env.GOOGLE_CALENDAR_ID,
-          eventId: appt.google_event_id,
-        });
-      } catch (e) {
-        console.error('Error borrando evento de Calendar:', e);
-      }
-    }
-
-    if (!cancelledByBarber) {
-      try {
-        const apptDateObj = new Date(appt.start_time);
-        const dayFormatted = apptDateObj.toLocaleDateString('es-ES', {
-          timeZone: 'Europe/Madrid',
-          weekday: 'long',
-          day: 'numeric',
-          month: 'short',
-        });
-        const timeFormatted = apptDateObj.toLocaleTimeString('es-ES', {
-          timeZone: 'Europe/Madrid',
-          hour: '2-digit',
-          minute: '2-digit',
-        });
-
-        const alertStart = new Date(Date.now() + 60 * 1000);
-        const alertEnd = new Date(alertStart.getTime() + 15 * 60000);
-
-        await calendar.events.insert({
-          calendarId: process.env.GOOGLE_CALENDAR_ID,
-          requestBody: {
-            summary: `❌ CITA CANCELADA: ${appt.client_name} (${dayFormatted} ${timeFormatted})`,
-            description: `El cliente ${appt.client_name} (Tel: ${appt.client_phone || 'sin teléfono'}) ha cancelado su cita de ${appt.services?.name || 'Barbería'} prevista para el ${dayFormatted} a las ${timeFormatted}.`,
-            start: {
-              dateTime: alertStart.toISOString(),
-              timeZone: 'Europe/Madrid',
-            },
-            end: {
-              dateTime: alertEnd.toISOString(),
-              timeZone: 'Europe/Madrid',
-            },
-            reminders: {
-              useDefault: false,
-              overrides: [{ method: 'popup', minutes: 0 }],
-            },
-          },
-        });
-      } catch (alertErr) {
-        console.error('Error creando alerta de cancelación:', alertErr);
-      }
-    }
-
-    await supabaseAdmin
+    const { data: updated, error: updateErr } = await dbClient
       .from('appointments')
       .update({
-        status: 'cancelled',
-        cancelled_by: cancelledByBarber ? 'barber' : 'client',
-        admin_seen: cancelledByBarber ? true : false,
+        start_time: newStartIso,
+        end_time: newEndIso,
+        rescheduled_by_barber: true,
+        previous_start_time: currentAppt.start_time,
+        status: 'confirmed',
       })
-      .eq('id', id);
+      .eq('id', appointmentId)
+      .select('*, services(name, price, duration_minutes)')
+      .single();
 
-    return NextResponse.json({ success: true });
-  } catch {
-    return NextResponse.json({ error: 'No se pudo cancelar la cita.' }, { status: 500 });
+    if (updateErr) {
+      return NextResponse.json({ error: 'Error al reprogramar la cita.' }, { status: 500 });
+    }
+
+    return NextResponse.json({ appointment: updated });
   }
+
+  if (body.appointmentId) {
+    await dbClient
+      .from('appointments')
+      .update({ cancelled_by: 'client_seen' })
+      .eq('id', body.appointmentId);
+  }
+
+  return NextResponse.json({ ok: true });
 }
 
-export async function PATCH(request) {
-  try {
-    const authHeader = request.headers.get('authorization');
-    if (!authHeader) {
-      return NextResponse.json({ error: 'No autorizado.' }, { status: 401 });
-    }
+export async function DELETE(req) {
+  const { searchParams } = new URL(req.url);
+  const id = searchParams.get('id');
+  const by = searchParams.get('by');
 
-    const token = authHeader.replace('Bearer ', '');
-    const { data: userData } = await supabaseAdmin.auth.getUser(token);
-    if (!userData?.user || !isAdminEmail(userData.user.email)) {
-      return NextResponse.json({ error: 'Acceso denegado.' }, { status: 403 });
-    }
+  const authHeader = req.headers.get('authorization');
+  const { authClient, dbClient } = getSupabaseClients(authHeader);
 
-    const body = await request.json();
-    const { appointmentId, action, newDate, newTime } = body;
+  const {
+    data: { user },
+  } = await authClient.auth.getUser();
 
-    if (!appointmentId) {
-      return NextResponse.json({ error: 'Falta appointmentId.' }, { status: 400 });
-    }
-
-    if (action === 'reschedule') {
-      if (!newDate || !newTime) {
-        return NextResponse.json(
-          { error: 'Selecciona la nueva fecha y hora.' },
-          { status: 400 }
-        );
-      }
-
-      const { data: appt, error: fetchErr } = await supabaseAdmin
-        .from('appointments')
-        .select('*, services(name, price, duration_minutes)')
-        .eq('id', appointmentId)
-        .single();
-
-      if (fetchErr || !appt) {
-        return NextResponse.json({ error: 'Cita no encontrada.' }, { status: 404 });
-      }
-
-      const offset = getMadridOffset(newDate);
-      const startIso = `${newDate}T${newTime}:00${offset}`;
-      const newStartDate = new Date(startIso);
-      const duration = appt.services?.duration_minutes || 45;
-      const newEndDate = new Date(newStartDate.getTime() + duration * 60000);
-
-      const { data: conflict } = await supabaseAdmin
-        .from('appointments')
-        .select('id')
-        .eq('status', 'confirmed')
-        .eq('start_time', newStartDate.toISOString())
-        .neq('id', appointmentId);
-
-      if (conflict && conflict.length > 0) {
-        return NextResponse.json(
-          { error: 'Ya tienes otra cita confirmada exactamente a esa hora.' },
-          { status: 409 }
-        );
-      }
-
-      let googleEventId = appt.google_event_id;
-      try {
-        const calendar = getCalendarClient();
-        if (googleEventId) {
-          await calendar.events.patch({
-            calendarId: process.env.GOOGLE_CALENDAR_ID,
-            eventId: googleEventId,
-            requestBody: {
-              summary: `${appt.services?.name || 'Barbería'} - ${appt.client_name} (${appt.client_phone || ''})`,
-              start: {
-                dateTime: newStartDate.toISOString(),
-                timeZone: 'Europe/Madrid',
-              },
-              end: {
-                dateTime: newEndDate.toISOString(),
-                timeZone: 'Europe/Madrid',
-              },
-            },
-          });
-        } else {
-          const created = await calendar.events.insert({
-            calendarId: process.env.GOOGLE_CALENDAR_ID,
-            requestBody: {
-              summary: `${appt.services?.name || 'Barbería'} - ${appt.client_name} (${appt.client_phone || ''})`,
-              start: {
-                dateTime: newStartDate.toISOString(),
-                timeZone: 'Europe/Madrid',
-              },
-              end: {
-                dateTime: newEndDate.toISOString(),
-                timeZone: 'Europe/Madrid',
-              },
-            },
-          });
-          googleEventId = created.data.id || null;
-        }
-      } catch (calErr) {
-        console.error('Error actualizando Google Calendar:', calErr);
-      }
-
-      const { data: updated, error: updateErr } = await supabaseAdmin
-        .from('appointments')
-        .update({
-          previous_start_time: appt.start_time,
-          start_time: newStartDate.toISOString(),
-          end_time: newEndDate.toISOString(),
-          google_event_id: googleEventId,
-          rescheduled_by_barber: true,
-          reminder_sent: false,
-        })
-        .eq('id', appointmentId)
-        .select('*, services(name, price, duration_minutes)')
-        .single();
-
-      if (updateErr) {
-        return NextResponse.json(
-          { error: 'No se pudo actualizar la cita en la base de datos.' },
-          { status: 500 }
-        );
-      }
-
-      return NextResponse.json({ success: true, appointment: updated });
-    }
-
-    await supabaseAdmin
-      .from('appointments')
-      .update({ admin_seen: true })
-      .eq('id', appointmentId);
-
-    return NextResponse.json({ success: true });
-  } catch {
-    return NextResponse.json({ error: 'Error al actualizar la cita.' }, { status: 500 });
+  if (!user || !id) {
+    return NextResponse.json({ error: 'No autorizado.' }, { status: 401 });
   }
+
+  const isAdmin = ADMIN_EMAILS.includes((user.email || '').toLowerCase());
+
+  if (by === 'barber' && isAdmin) {
+    await dbClient
+      .from('appointments')
+      .update({ status: 'cancelled', cancelled_by: 'barber' })
+      .eq('id', id);
+  } else {
+    await dbClient
+      .from('appointments')
+      .update({ status: 'cancelled', cancelled_by: 'client' })
+      .eq('id', id)
+      .eq('user_id', user.id);
+  }
+
+  return NextResponse.json({ ok: true });
 }
