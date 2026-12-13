@@ -4,7 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
 // =========================================================================
-// EDITA AQUÍ TUS DATOS DE CONTACTO, CORREO DE ADMIN Y FOTOS
+// EDITA AQUÍ TUS DATOS DE CONTACTO, CORREO DE ADMIN Y FOTOS DE GALERÍA
 // =========================================================================
 const BARBER_CONFIG = {
   brandName: 'SERGIO BARBER',
@@ -21,10 +21,25 @@ const BARBER_CONFIG = {
     hero: '/images/hero.jpg',
     heroFallback:
       'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1800&q=80',
-    showcase: '/images/local.jpg',
-    showcaseFallback:
-      'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=1000&q=80',
   },
+  gallery: [
+    {
+      id: 'corte-pelo',
+      src: '/images/corte-pelo.jpg',
+      fallback:
+        'https://images.unsplash.com/photo-1599351431202-1e0f0137899a?auto=format&fit=crop&w=900&q=80',
+      title: 'Corte de pelo',
+      subtitle: 'Degradado y acabado a medida · 45 min',
+    },
+    {
+      id: 'corte-barba',
+      src: '/images/corte-barba.jpg',
+      fallback:
+        'https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=900&q=80',
+      title: 'Corte + Barba',
+      subtitle: 'Corte completo y perfilado de barba · 45 min',
+    },
+  ],
 };
 
 const supabase = createClient(
@@ -310,6 +325,7 @@ function SmartPhoto({ src, fallback, alt, className, style }) {
 
 export default function BarberShopPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState(null);
   const [session, setSession] = useState(null);
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
@@ -1048,8 +1064,8 @@ export default function BarberShopPage() {
           </a>
 
           <nav className="nav-links-desktop">
-            <a href="#servicios" className="nav-link">
-              Servicios
+            <a href="#galeria" className="nav-link">
+              Galería
             </a>
             <a href="#reservar" className="nav-link">
               {isAdmin ? 'Panel Barbero' : 'Reservar Cita'}
@@ -1096,8 +1112,8 @@ export default function BarberShopPage() {
               textAlign: 'center',
             }}
           >
-            <a href="#servicios" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
-              Servicios
+            <a href="#galeria" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
+              Galería
             </a>
             <a href="#reservar" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
               {isAdmin ? 'Panel Barbero' : 'Reservar Cita'}
@@ -1197,67 +1213,154 @@ export default function BarberShopPage() {
         </div>
       </section>
 
-      {/* 3. ASYMMETRIC FEATURE SHOWCASE (#141414) */}
-      <section id="servicios" className="section-charcoal">
+      {/* 3. GALERÍA DE CORTES (#141414) */}
+      <section id="galeria" className="section-charcoal">
         <div className="container-heritage">
           <div className="section-header-center">
-            <h2 className="section-h2">Precisión, estilo y tradición</h2>
+            <h2 className="section-h2">Galería de Cortes</h2>
             <p className="section-subtitle">
-              Cada servicio está pensado al detalle para ofrecerte un acabado limpio,
-              personalizado y sin esperas gracias a nuestro sistema de cita previa.
+              Algunos de nuestros trabajos reales. Pulsa en cualquier foto para verla en grande.
             </p>
           </div>
 
-          <div className="showcase-grid">
-            <SmartPhoto
-              src={BARBER_CONFIG.photos.showcase}
-              fallback={BARBER_CONFIG.photos.showcaseFallback}
-              alt="Herramientas y sillón de barbería"
-              className="showcase-photo"
-            />
-
-            <div className="tiles-subgrid">
-              <div className="feature-tile">
-                <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="6" cy="6" r="3" />
-                  <circle cx="6" cy="18" r="3" />
-                  <line x1="20" y1="4" x2="8.12" y2="15.88" />
-                  <line x1="14.47" y1="14.48" x2="20" y2="20" />
-                  <line x1="8.12" y1="8.12" x2="12" y2="12" />
-                </svg>
-                <h3>Cortes &amp; Degradados</h3>
+          <div className="option-grid-2" style={{ gap: '32px' }}>
+            {BARBER_CONFIG.gallery.map((item) => (
+              <div
+                key={item.id}
+                onClick={() => setLightboxPhoto(item)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') setLightboxPhoto(item);
+                }}
+                style={{
+                  cursor: 'pointer',
+                  textAlign: 'center',
+                  backgroundColor: '#1A1A1A',
+                  border: '1px solid #2A2A2A',
+                  paddingBottom: '28px',
+                }}
+              >
+                <div style={{ overflow: 'hidden', backgroundColor: '#000000' }}>
+                  <SmartPhoto
+                    src={item.src}
+                    fallback={item.fallback}
+                    alt={item.title}
+                    style={{
+                      width: '100%',
+                      aspectRatio: '4 / 5',
+                      maxHeight: '500px',
+                      objectFit: 'cover',
+                      display: 'block',
+                    }}
+                  />
+                </div>
+                <h3
+                  className="font-heading"
+                  style={{
+                    fontSize: '24px',
+                    fontWeight: 800,
+                    color: '#FFFFFF',
+                    marginTop: '24px',
+                    marginBottom: '8px',
+                    paddingLeft: '16px',
+                    paddingRight: '16px',
+                  }}
+                >
+                  {item.title}
+                </h3>
+                <p
+                  style={{
+                    fontSize: '15px',
+                    fontWeight: 700,
+                    color: '#B8A36E',
+                    paddingLeft: '16px',
+                    paddingRight: '16px',
+                  }}
+                >
+                  {item.subtitle}
+                </p>
               </div>
-
-              <div className="feature-tile">
-                <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M4 17l10-10a2.828 2.828 0 1 1 4 4L8 21H4v-4z" />
-                  <line x1="13" y1="8" x2="17" y2="12" />
-                </svg>
-                <h3>Arreglo de Barba</h3>
-              </div>
-
-              <div className="feature-tile">
-                <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="4" width="18" height="18" />
-                  <line x1="16" y1="2" x2="16" y2="6" />
-                  <line x1="8" y1="2" x2="8" y2="6" />
-                  <line x1="3" y1="10" x2="21" y2="10" />
-                  <polyline points="9 16 11 18 15 14" />
-                </svg>
-                <h3>Cita Online Sin Esperas</h3>
-              </div>
-
-              <div className="feature-tile">
-                <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="9" />
-                  <polyline points="12 7 12 12 15 15" />
-                </svg>
-                <h3>45 Minutos Dedicados</h3>
-              </div>
-            </div>
+            ))}
           </div>
         </div>
       </section>
+
+      {/* VISOR AMPLIADO DE FOTO DE GALERÍA */}
+      {lightboxPhoto && (
+        <div
+          onClick={() => setLightboxPhoto(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.9)',
+            zIndex: 1000,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              maxWidth: '540px',
+              width: '100%',
+              backgroundColor: '#141414',
+              border: '1px solid #B8A36E',
+              padding: '16px',
+              textAlign: 'center',
+            }}
+          >
+            <SmartPhoto
+              src={lightboxPhoto.src}
+              fallback={lightboxPhoto.fallback}
+              alt={lightboxPhoto.title}
+              style={{
+                width: '100%',
+                maxHeight: '72vh',
+                objectFit: 'contain',
+                display: 'block',
+                margin: '0 auto',
+                backgroundColor: '#000000',
+              }}
+            />
+            <h3
+              className="font-heading"
+              style={{
+                fontSize: '22px',
+                fontWeight: 800,
+                color: '#FFFFFF',
+                marginTop: '16px',
+                marginBottom: '4px',
+              }}
+            >
+              {lightboxPhoto.title}
+            </h3>
+            <p style={{ fontSize: '14px', fontWeight: 700, color: '#B8A36E', marginBottom: '16px' }}>
+              {lightboxPhoto.subtitle}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <a
+                href="#reservar"
+                onClick={() => setLightboxPhoto(null)}
+                className="btn-primary"
+                style={{ padding: '12px 20px' }}
+              >
+                Pedir Cita
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightboxPhoto(null)}
+                className="btn-outline"
+                style={{ padding: '12px 20px' }}
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 4. SISTEMA DE RESERVAS (CLIENTES) O PANEL DE GESTIÓN (BARBERO) */}
       <section
