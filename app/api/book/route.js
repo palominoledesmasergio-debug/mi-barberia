@@ -11,7 +11,7 @@ const BARBER_INFO = {
   brandName: 'SERGIO BARBER',
   address: 'Alcalá la Real, Jaén (23680)',
   mainEmail: 'palominoledesmasergio@gmail.com',
-  notificationEmail: 'sergiobarbero1207@gmail.com',
+  notificationEmail: 'sergiopalominoledeama@gmail.com',
   whatsappNumber: '34644720925',
 };
 
@@ -228,11 +228,18 @@ async function sendBrevoEmail({
   replyToEmail,
   replyToName,
 }) {
-  const apiKey = process.env.BREVO_API_KEY;
+  const apiKey = (process.env.BREVO_API_KEY || '').trim();
   if (!apiKey) {
     return {
       ok: false,
-      error: 'Falta la variable BREVO_API_KEY en Vercel.',
+      error: 'Falta la variable BREVO_API_KEY en Vercel (o falta hacer Redeploy tras añadirla).',
+    };
+  }
+  if (apiKey.startsWith('xsmtpsib-')) {
+    return {
+      ok: false,
+      error:
+        'Has puesto una clave SMTP (xsmtpsib-...). Crea una clave API v3 (empieza por xkeysib-...) en Brevo -> SMTP y API -> Claves API.',
     };
   }
   if (!toEmail) {
@@ -281,11 +288,12 @@ async function sendBrevoEmail({
         }),
       });
 
+      const rawText = await res.text();
+
       if (res.ok) {
-        return { ok: true, error: null };
+        return { ok: true, error: null, detail: rawText };
       }
 
-      const rawText = await res.text();
       try {
         const parsed = JSON.parse(rawText);
         lastError = parsed.message || rawText;
@@ -456,7 +464,7 @@ async function sendBarberBookingNotification({
         <p style="font-size:15px;color:#CCCCCC;line-height:1.6;margin:0 0 20px 0;">
           ${
             isTest
-              ? 'Este es un correo de prueba para confirmar que las notificaciones de nuevas citas te llegan correctamente a <strong>sergiobarbero1207@gmail.com</strong>:'
+              ? 'Este es un correo de prueba para confirmar que las notificaciones de nuevas citas te llegan correctamente a <strong>sergiopalominoledeama@gmail.com</strong>:'
               : 'Un cliente acaba de reservar una cita desde la web. Aquí tienes todos sus datos:'
           }
         </p>
