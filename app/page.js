@@ -12,7 +12,7 @@ const BARBER_CONFIG = {
   address: 'Alcalá la Real, Jaén (23680)',
   email: 'sergiobarber1207@gmail.com',
   // Pon aquí tu correo Gmail con el que inicias sesión para ver tu Panel de Barbero:
-  adminEmails: ['sergiobarber1207@gmail.com'],
+  adminEmails: ['palominoledesmasergio@gmail.com'],
   phoneDisplay: '+34 644 720 925', // Cambia por tu teléfono real
   whatsappNumber: '34644720925',   // Tu teléfono con 34 delante, sin espacios ni +
   instagramHandle: 'sergioo_baarber',
