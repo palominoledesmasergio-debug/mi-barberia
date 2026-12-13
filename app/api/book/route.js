@@ -339,6 +339,7 @@ export async function POST(req) {
     user_id: user.id,
     service_id: serviceId,
     client_name: clientName,
+    client_email: user.email || '',
     client_phone: String(clientPhone).trim(),
     start_time: startTimeIso,
     end_time: endTimeIso,
