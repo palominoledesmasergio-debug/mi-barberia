@@ -13,7 +13,7 @@ const BARBER_CONFIG = {
   email: 'sergiobarber1207@gmail.com',
   // Pon aquí tu correo Gmail con el que inicias sesión para ver tu Panel de Barbero:
   adminEmails: ['palominoledesmasergio@gmail.com'],
-  phoneDisplay: '+34 644 720 925', // Cambia por tu teléfono real
+  phoneDisplay: '+34  644 720 925', // Cambia por tu teléfono real
   whatsappNumber: '34644720925',   // Tu teléfono con 34 delante, sin espacios ni +
   instagramHandle: 'sergioo_baarber',
   instagramUrl: 'https://instagram.com/sergioo_baarber',
@@ -93,7 +93,6 @@ function minutesToTime(totalMins) {
   return `${h}:${m}`;
 }
 
-// Genera exactamente las citas de 45 minutos que caben entre inicio y fin
 function generateSlots45Min(startStr, endStr) {
   const start = timeToMinutes(startStr);
   const end = timeToMinutes(endStr);
@@ -122,7 +121,6 @@ function getCurrentMinutesMadrid() {
   return madridNow.getHours() * 60 + madridNow.getMinutes();
 }
 
-// Calcula dinámicamente los próximos días abiertos combinando horario semanal + días extra
 function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
   const days = [];
   const overridesMap = new Map();
@@ -133,7 +131,6 @@ function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
   const cursor = new Date();
   cursor.setHours(12, 0, 0, 0);
 
-  // Revisamos los próximos 30 días
   for (let i = 0; i < 30 && days.length < 12; i += 1) {
     const yyyy = cursor.getFullYear();
     const mm = String(cursor.getMonth() + 1).padStart(2, '0');
@@ -198,50 +195,15 @@ function buildGoogleCalendarUrl({ serviceName, startTime, endTime }) {
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
-function downloadAppleCalendarEvent({ appointmentId, serviceName, startTime, endTime }) {
-  const formatUtc = (iso) =>
-    new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+// Enlace directo nativo para iOS (abre Apple Calendar en 1 toque sin descargar ficheros)
+function getAppleSingleIcsUrl(appointmentId) {
+  return `/api/ics?id=${encodeURIComponent(appointmentId)}`;
+}
 
-  const nowStr = formatUtc(new Date().toISOString());
-  const startStr = formatUtc(startTime);
-  const endStr = endTime
-    ? formatUtc(endTime)
-    : formatUtc(new Date(new Date(startTime).getTime() + 45 * 60000).toISOString());
-
-  const icsLines = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//Sergio Barber//Reservas//ES',
-    'CALSCALE:GREGORIAN',
-    'METHOD:PUBLISH',
-    'BEGIN:VEVENT',
-    `UID:cita-${appointmentId || Date.now()}@sergiobarber`,
-    `DTSTAMP:${nowStr}`,
-    `DTSTART:${startStr}`,
-    `DTEND:${endStr}`,
-    `SUMMARY:Cita en ${BARBER_CONFIG.brandName} - ${serviceName}`,
-    `DESCRIPTION:Reserva confirmada en ${BARBER_CONFIG.brandName}. Si necesitas cancelar tu cita, entra en la web o escríbenos por WhatsApp.`,
-    `LOCATION:${BARBER_CONFIG.address}`,
-    'BEGIN:VALARM',
-    'TRIGGER:-P1D',
-    'ACTION:DISPLAY',
-    `DESCRIPTION:Recordatorio: mañana tienes cita en ${BARBER_CONFIG.brandName}`,
-    'END:VALARM',
-    'END:VEVENT',
-    'END:VCALENDAR',
-  ];
-
-  const blob = new Blob([icsLines.join('\r\n')], {
-    type: 'text/calendar;charset=utf-8',
-  });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', 'cita-barberia.ics');
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+// Suscripción automática webcal:// para que todas las citas futuras y cambios se sincronicen solos en iPhone
+function getAppleAutoSyncUrl(userId) {
+  if (typeof window === 'undefined' || !userId) return '#';
+  return `webcal://${window.location.host}/api/ics?userId=${encodeURIComponent(userId)}`;
 }
 
 function formatWaPhone(raw) {
@@ -336,7 +298,6 @@ export default function BarberShopPage() {
           .includes(session.user.email.toLowerCase())
     );
 
-  // Cargar sesión, servicios y horarios dinámicos
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
@@ -443,7 +404,6 @@ export default function BarberShopPage() {
     }
   }
 
-  // Abrir editor de cambio de cita (cualquier fecha/hora, incluso fuera de horario fijo)
   function openRescheduleEditor(appt) {
     const dObj = new Date(appt.start_time);
     const madridProbe = new Date(
@@ -518,7 +478,6 @@ export default function BarberShopPage() {
     window.open(waUrl, '_blank', 'noopener,noreferrer');
   }
 
-  // Guardar horarios semanales y días extra
   function handleToggleWeekDay(dayKey) {
     setWeeklySchedule((prev) => ({
       ...prev,
@@ -1448,7 +1407,6 @@ export default function BarberShopPage() {
                             <strong style={{ color: '#FFFFFF' }}>45 minutos</strong> que quepan.
                           </p>
 
-                          {/* Horario semanal */}
                           <div
                             style={{
                               display: 'flex',
@@ -1544,7 +1502,6 @@ export default function BarberShopPage() {
                             })}
                           </div>
 
-                          {/* Habilitar un día extra concreto */}
                           <div
                             style={{
                               borderTop: '1px solid #2A2A2A',
@@ -1932,15 +1889,25 @@ export default function BarberShopPage() {
                           Google Calendar
                         </a>
                         {feedback.appointmentData && (
-                          <button
-                            type="button"
-                            onClick={() => downloadAppleCalendarEvent(feedback.appointmentData)}
+                          <a
+                            href={getAppleSingleIcsUrl(feedback.appointmentData.appointmentId)}
                             className="btn-outline"
-                            style={{ padding: '16px 28px' }}
+                            style={{ padding: '16px 24px' }}
                           >
-                            Apple Calendar (iPhone)
-                          </button>
+                            Apple Calendar (1 toque)
+                          </a>
                         )}
+                        <a
+                          href={getAppleAutoSyncUrl(session.user.id)}
+                          className="btn-outline"
+                          style={{
+                            padding: '16px 24px',
+                            borderColor: '#B8A36E',
+                            color: '#B8A36E',
+                          }}
+                        >
+                          Sincronizar Auto (iPhone)
+                        </a>
                       </div>
                     )}
                   </div>
@@ -2061,7 +2028,7 @@ export default function BarberShopPage() {
                   </button>
                 </form>
 
-                {/* MIS CITAS (CON AVISOS DE CANCELACIÓN O CAMBIO DE HORA POR EL BARBERO) */}
+                {/* MIS CITAS */}
                 <div
                   style={{
                     marginTop: '40px',
@@ -2069,7 +2036,33 @@ export default function BarberShopPage() {
                     borderTop: '1px solid #2A2A2A',
                   }}
                 >
-                  <span className="booking-step-label">Mis citas</span>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '10px',
+                      marginBottom: '12px',
+                    }}
+                  >
+                    <span className="booking-step-label" style={{ marginBottom: 0 }}>
+                      Mis citas
+                    </span>
+                    <a
+                      href={getAppleAutoSyncUrl(session.user.id)}
+                      className="btn-outline"
+                      style={{
+                        padding: '8px 14px',
+                        fontSize: '11px',
+                        borderColor: '#B8A36E',
+                        color: '#B8A36E',
+                      }}
+                    >
+                      Sincronizar Auto con Apple Calendar
+                    </a>
+                  </div>
+
                   {userAppointments.length === 0 ? (
                     <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
                       No tienes ninguna cita pendiente ahora mismo.
@@ -2111,13 +2104,11 @@ export default function BarberShopPage() {
                           previousFormatted = `${prevDay} a las ${prevTime}`;
                         }
 
-                        const apptCalendarPayload = {
-                          appointmentId: appt.id,
+                        const calLink = buildGoogleCalendarUrl({
                           serviceName: appt.services?.name || 'Barbería',
                           startTime: appt.start_time,
                           endTime: appt.end_time,
-                        };
-                        const calLink = buildGoogleCalendarUrl(apptCalendarPayload);
+                        });
 
                         return (
                           <div
@@ -2184,8 +2175,7 @@ export default function BarberShopPage() {
                               {wasRescheduledByBarber && (
                                 <div style={{ fontSize: '13px', color: '#B8A36E', marginTop: '6px' }}>
                                   Tu cita ha sido cambiada por el barbero
-                                  {previousFormatted ? ` (antes: ${previousFormatted})` : ''}. Vuelve a
-                                  añadirla a tu calendario si lo necesitas.
+                                  {previousFormatted ? ` (antes: ${previousFormatted})` : ''}.
                                 </div>
                               )}
                               {wasCancelledByBarber && (
@@ -2219,14 +2209,13 @@ export default function BarberShopPage() {
                                 >
                                   Google Calendar
                                 </a>
-                                <button
-                                  type="button"
-                                  onClick={() => downloadAppleCalendarEvent(apptCalendarPayload)}
+                                <a
+                                  href={getAppleSingleIcsUrl(appt.id)}
                                   className="btn-outline"
                                   style={{ padding: '12px 16px' }}
                                 >
                                   Apple Calendar
-                                </button>
+                                </a>
                                 <button
                                   type="button"
                                   onClick={() => handleCancelOwnAppointment(appt.id)}
