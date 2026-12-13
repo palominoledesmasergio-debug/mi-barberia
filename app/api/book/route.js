@@ -11,7 +11,9 @@ const BARBER_INFO = {
   brandName: 'SERGIO BARBER',
   address: 'Alcalá la Real, Jaén (23680)',
   mainEmail: 'palominoledesmasergio@gmail.com',
-  notificationEmail: 'sergiopalominoledeama@gmail.com',
+  notificationEmail: (
+    process.env.BARBER_NOTIFICATION_EMAIL || 'sergiopalominoledeama@gmail.com'
+  ).trim(),
   whatsappNumber: '34644720925',
 };
 
@@ -232,14 +234,14 @@ async function sendBrevoEmail({
   if (!apiKey) {
     return {
       ok: false,
-      error: 'Falta la variable BREVO_API_KEY en Vercel (o falta hacer Redeploy tras añadirla).',
+      error: 'Falta la variable BREVO_API_KEY en Vercel (Settings → Environment Variables).',
     };
   }
   if (apiKey.startsWith('xsmtpsib-')) {
     return {
       ok: false,
       error:
-        'Has puesto una clave SMTP (xsmtpsib-...). Crea una clave API v3 (empieza por xkeysib-...) en Brevo -> SMTP y API -> Claves API.',
+        'Has pegado una clave SMTP (xsmtpsib-...) en BREVO_API_KEY. Crea una clave API v3 (xkeysib-...) en Brevo → SMTP y API → Claves API.',
     };
   }
   if (!toEmail) {
@@ -289,17 +291,23 @@ async function sendBrevoEmail({
       });
 
       const rawText = await res.text();
+      let parsed = {};
+      try {
+        parsed = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        parsed = {};
+      }
 
       if (res.ok) {
-        return { ok: true, error: null, detail: rawText };
+        return {
+          ok: true,
+          error: null,
+          messageId: parsed.messageId || null,
+          senderUsed: senderEmail,
+        };
       }
 
-      try {
-        const parsed = JSON.parse(rawText);
-        lastError = parsed.message || rawText;
-      } catch {
-        lastError = rawText;
-      }
+      lastError = `Brevo (${res.status}): ${parsed.message || rawText || 'Error rechazado'}`;
       console.error(`Brevo fallo con remitente ${senderEmail}:`, lastError);
     } catch (err) {
       lastError = err?.message || 'Error de red conectando con Brevo.';
@@ -464,7 +472,7 @@ async function sendBarberBookingNotification({
         <p style="font-size:15px;color:#CCCCCC;line-height:1.6;margin:0 0 20px 0;">
           ${
             isTest
-              ? 'Este es un correo de prueba para confirmar que las notificaciones de nuevas citas te llegan correctamente a <strong>sergiopalominoledeama@gmail.com</strong>:'
+              ? `Este es un correo de prueba para confirmar que las notificaciones de nuevas citas te llegan correctamente a <strong>${BARBER_INFO.notificationEmail}</strong>:`
               : 'Un cliente acaba de reservar una cita desde la web. Aquí tienes todos sus datos:'
           }
         </p>
@@ -742,6 +750,7 @@ export async function POST(req) {
       appointment: appointmentWithService,
       emailSent: clientRes.ok,
       barberNotified: barberRes.ok,
+      barberNotifiedTo: BARBER_INFO.notificationEmail,
       barberNotificationError: barberRes.error,
       calendarSynced: Boolean(googleEventId),
     },
@@ -778,12 +787,21 @@ export async function PATCH(req) {
 
     if (!testRes.ok) {
       return NextResponse.json(
-        { ok: false, error: testRes.error },
+        {
+          ok: false,
+          error: testRes.error,
+          sentTo: BARBER_INFO.notificationEmail,
+        },
         { status: 400 }
       );
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({
+      ok: true,
+      sentTo: BARBER_INFO.notificationEmail,
+      messageId: testRes.messageId,
+      senderUsed: testRes.senderUsed,
+    });
   }
 
   if (body.action === 'sync_missing_calendar') {
