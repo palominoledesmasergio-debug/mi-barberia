@@ -38,6 +38,17 @@ function getMadridOffset(dateStr) {
   return `${sign}${abs}:00`;
 }
 
+function getTodayStartIsoMadrid() {
+  const todayStr = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Madrid',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  const offset = getMadridOffset(todayStr);
+  return `${todayStr}T00:00:00${offset}`;
+}
+
 function getCalendarClient() {
   const privateKey = (process.env.GOOGLE_PRIVATE_KEY || '').replace(/\\n/g, '\n');
   const auth = new google.auth.JWT({
@@ -48,7 +59,6 @@ function getCalendarClient() {
   return google.calendar({ version: 'v3', auth });
 }
 
-// Comprueba en Supabase si el día está abierto o fue cancelado por el barbero
 async function isDateOpenForBooking(dateStr) {
   const probe = new Date(`${dateStr}T12:00:00Z`);
   const dowKey = String(probe.getUTCDay());
@@ -56,8 +66,8 @@ async function isDateOpenForBooking(dateStr) {
   const { data } = await supabaseAdmin
     .from('barber_settings')
     .select('weekly_schedule, date_overrides')
-    .eq('id', 'default')
-    .single();
+    .limit(1)
+    .maybeSingle();
 
   const weekly = data?.weekly_schedule || DEFAULT_WEEKLY_SCHEDULE;
   const overrides = Array.isArray(data?.date_overrides) ? data.date_overrides : [];
@@ -70,7 +80,6 @@ async function isDateOpenForBooking(dateStr) {
   return Boolean(weekly[dowKey]?.enabled);
 }
 
-// Consultar horas ocupadas O cargar datos del Panel de Barbero (?admin=true)
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -88,13 +97,13 @@ export async function GET(request) {
         return NextResponse.json({ isAdmin: false }, { status: 403 });
       }
 
-      const nowIso = new Date().toISOString();
+      const todayStartIso = getTodayStartIsoMadrid();
 
       const { data: upcoming } = await supabaseAdmin
         .from('appointments')
         .select('*, services(name, price, duration_minutes)')
         .eq('status', 'confirmed')
-        .gte('start_time', nowIso)
+        .gte('start_time', todayStartIso)
         .order('start_time', { ascending: true });
 
       const { data: clientCancelled } = await supabaseAdmin
@@ -133,11 +142,11 @@ export async function GET(request) {
     }
 
     const bookedSlots = (data || []).map((row) => {
-      const formatter = new Intl.DateTimeFormat('es-ES', {
+      const formatter = new Intl.DateTimeFormat('en-GB', {
         timeZone: 'Europe/Madrid',
         hour: '2-digit',
         minute: '2-digit',
-        hour12: false,
+        hourCycle: 'h23',
       });
       return formatter.format(new Date(row.start_time));
     });
@@ -148,7 +157,6 @@ export async function GET(request) {
   }
 }
 
-// Crear nueva reserva con teléfono obligatorio y validación de día abierto
 export async function POST(request) {
   try {
     const authHeader = request.headers.get('authorization');
@@ -276,7 +284,6 @@ export async function POST(request) {
   }
 }
 
-// Cancelar cita (por el cliente o por el barbero)
 export async function DELETE(request) {
   try {
     const authHeader = request.headers.get('authorization');
@@ -385,7 +392,6 @@ export async function DELETE(request) {
   }
 }
 
-// Reprogramar cita por el barbero (cualquier día y hora) O marcar cancelación como vista
 export async function PATCH(request) {
   try {
     const authHeader = request.headers.get('authorization');
