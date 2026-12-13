@@ -13,7 +13,7 @@ const BARBER_CONFIG = {
   email: 'sergiobarber1207@gmail.com',
   // Pon aquí tu correo Gmail con el que inicias sesión para ver tu Panel de Barbero:
   adminEmails: ['palominoledesmasergio@gmail.com'],
-  phoneDisplay: '+34  644 720 925', // Cambia por tu teléfono real
+  phoneDisplay: '+34 644 720 925', // Cambia por tu teléfono real
   whatsappNumber: '34644720925',   // Tu teléfono con 34 delante, sin espacios ni +
   instagramHandle: 'sergioo_baarber',
   instagramUrl: 'https://instagram.com/sergioo_baarber',
@@ -24,36 +24,6 @@ const BARBER_CONFIG = {
     showcase: '/images/local.jpg',
     showcaseFallback:
       'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=1000&q=80',
-    gallery: [
-      {
-        title: 'Corte Clásico & Textura',
-        subtitle: '10,00 € · 45 MIN',
-        src: '/images/corte-1.jpg',
-        fallback:
-          'https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=800&q=80',
-      },
-      {
-        title: 'Corte + Perfilado de Barba',
-        subtitle: '13,00 € · 45 MIN',
-        src: '/images/corte-2.jpg',
-        fallback:
-          'https://images.unsplash.com/photo-1622286342621-4bd786c2447c?auto=format&fit=crop&w=800&q=80',
-      },
-      {
-        title: 'Degradado Skin Fade',
-        subtitle: '10,00 € · 45 MIN',
-        src: '/images/corte-3.jpg',
-        fallback:
-          'https://images.unsplash.com/photo-1599351431202-1e0f0137899a?auto=format&fit=crop&w=800&q=80',
-      },
-      {
-        title: 'Nuestro Salón',
-        subtitle: 'ALCALÁ LA REAL',
-        src: '/images/corte-4.jpg',
-        fallback:
-          'https://images.unsplash.com/photo-1521590832167-7bcbfaa6381f?auto=format&fit=crop&w=800&q=80',
-      },
-    ],
   },
 };
 
@@ -119,6 +89,22 @@ function getCurrentMinutesMadrid() {
     new Date().toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
   );
   return madridNow.getHours() * 60 + madridNow.getMinutes();
+}
+
+function getMadridDateAndTime(isoString) {
+  const dObj = new Date(isoString);
+  const madridProbe = new Date(
+    dObj.toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
+  );
+  const yyyy = madridProbe.getFullYear();
+  const mm = String(madridProbe.getMonth() + 1).padStart(2, '0');
+  const dd = String(madridProbe.getDate()).padStart(2, '0');
+  const hh = String(madridProbe.getHours()).padStart(2, '0');
+  const min = String(madridProbe.getMinutes()).padStart(2, '0');
+  return {
+    isoDate: `${yyyy}-${mm}-${dd}`,
+    hhmm: `${hh}:${min}`,
+  };
 }
 
 function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
@@ -195,12 +181,10 @@ function buildGoogleCalendarUrl({ serviceName, startTime, endTime }) {
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
-// Enlace directo nativo para iOS (abre Apple Calendar en 1 toque sin descargar ficheros)
 function getAppleSingleIcsUrl(appointmentId) {
   return `/api/ics?id=${encodeURIComponent(appointmentId)}`;
 }
 
-// Suscripción automática webcal:// para que todas las citas futuras y cambios se sincronicen solos en iPhone
 function getAppleAutoSyncUrl(userId) {
   if (typeof window === 'undefined' || !userId) return '#';
   return `webcal://${window.location.host}/api/ics?userId=${encodeURIComponent(userId)}`;
@@ -265,6 +249,7 @@ export default function BarberShopPage() {
   const [adminUpcoming, setAdminUpcoming] = useState([]);
   const [adminClientCancelled, setAdminClientCancelled] = useState([]);
   const [barberCancelledToNotify, setBarberCancelledToNotify] = useState([]);
+  const [copiedFreeSlotsMsg, setCopiedFreeSlotsMsg] = useState(false);
 
   // Estado para cambiar/reprogramar cita a un cliente (cualquier día y hora)
   const [reschedulingAppt, setReschedulingAppt] = useState(null);
@@ -405,19 +390,10 @@ export default function BarberShopPage() {
   }
 
   function openRescheduleEditor(appt) {
-    const dObj = new Date(appt.start_time);
-    const madridProbe = new Date(
-      dObj.toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
-    );
-    const yyyy = madridProbe.getFullYear();
-    const mm = String(madridProbe.getMonth() + 1).padStart(2, '0');
-    const dd = String(madridProbe.getDate()).padStart(2, '0');
-    const hh = String(madridProbe.getHours()).padStart(2, '0');
-    const min = String(madridProbe.getMinutes()).padStart(2, '0');
-
+    const { isoDate, hhmm } = getMadridDateAndTime(appt.start_time);
     setReschedulingAppt(appt);
-    setRescheduleDate(`${yyyy}-${mm}-${dd}`);
-    setRescheduleTime(`${hh}:${min}`);
+    setRescheduleDate(isoDate);
+    setRescheduleTime(hhmm);
   }
 
   async function handleConfirmReschedule(e) {
@@ -790,6 +766,38 @@ export default function BarberShopPage() {
   const todayIsoMadrid = getTodayIsoMadrid();
   const currentMinutesMadrid = getCurrentMinutesMadrid();
 
+  // Cálculo de huecos libres y ocupados del día seleccionado para el visor del barbero
+  const dayAppointmentsMap = new Map();
+  if (selectedDay) {
+    adminUpcoming.forEach((appt) => {
+      const { isoDate, hhmm } = getMadridDateAndTime(appt.start_time);
+      if (isoDate === selectedDay.isoDate) {
+        dayAppointmentsMap.set(hhmm, appt);
+      }
+    });
+  }
+
+  const freeSlotsForSelectedDay = (selectedDay?.slots || []).filter((slot) => {
+    const isBooked = bookedSlots.includes(slot) || dayAppointmentsMap.has(slot);
+    const isPastToday =
+      selectedDay?.isoDate === todayIsoMadrid &&
+      timeToMinutes(slot) <= currentMinutesMadrid;
+    return !isBooked && !isPastToday;
+  });
+
+  function handleCopyFreeSlots() {
+    if (!selectedDay) return;
+    const text =
+      freeSlotsForSelectedDay.length > 0
+        ? `Huecos disponibles para el ${selectedDay.label} en ${BARBER_CONFIG.brandName}: ${freeSlotsForSelectedDay.join(', ')}`
+        : `Para el ${selectedDay.label} ya están todos los huecos completos.`;
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(text);
+      setCopiedFreeSlotsMsg(true);
+      setTimeout(() => setCopiedFreeSlotsMsg(false), 3000);
+    }
+  }
+
   return (
     <div>
       {/* 1. TOP NAVIGATION (#000000, height 80px) */}
@@ -803,12 +811,14 @@ export default function BarberShopPage() {
             <a href="#servicios" className="nav-link">
               Servicios
             </a>
-            <a href="#galeria" className="nav-link">
-              Galería
-            </a>
             <a href="#reservar" className="nav-link">
               {isAdmin ? 'Panel Barbero' : 'Reservar Cita'}
             </a>
+            {!isAdmin && (
+              <a href="#mis-citas" className="nav-link">
+                Mis Citas
+              </a>
+            )}
             <a href="#contacto" className="nav-link">
               Ubicación
             </a>
@@ -849,12 +859,14 @@ export default function BarberShopPage() {
             <a href="#servicios" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
               Servicios
             </a>
-            <a href="#galeria" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
-              Galería
-            </a>
             <a href="#reservar" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
               {isAdmin ? 'Panel Barbero' : 'Reservar Cita'}
             </a>
+            {!isAdmin && (
+              <a href="#mis-citas" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
+                Mis Citas
+              </a>
+            )}
             <a href="#contacto" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
               Ubicación
             </a>
@@ -1007,38 +1019,7 @@ export default function BarberShopPage() {
         </div>
       </section>
 
-      {/* 4. MEDIA CATALOG GRID (#141414) */}
-      <section
-        id="galeria"
-        className="section-charcoal"
-        style={{ borderTop: '1px solid #2A2A2A' }}
-      >
-        <div className="container-heritage">
-          <div className="section-header-center">
-            <h2 className="section-h2">Galería del salón y estilos</h2>
-            <p className="section-subtitle">
-              Echa un vistazo a nuestros cortes y al espacio donde trabajamos cada semana.
-            </p>
-          </div>
-
-          <div className="catalog-grid">
-            {BARBER_CONFIG.photos.gallery.map((item, idx) => (
-              <div key={idx} className="catalog-card">
-                <SmartPhoto
-                  src={item.src}
-                  fallback={item.fallback}
-                  alt={item.title}
-                  className="catalog-thumb"
-                />
-                <h3>{item.title}</h3>
-                <p className="catalog-price">{item.subtitle}</p>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      {/* 5. SISTEMA DE RESERVAS Y PANEL DE BARBERO (#141414) */}
+      {/* 4. SISTEMA DE RESERVAS (CLIENTES) O PANEL DE GESTIÓN (BARBERO) */}
       <section
         id="reservar"
         className="section-charcoal"
@@ -1047,36 +1028,951 @@ export default function BarberShopPage() {
         <div className="container-heritage">
           <div className="section-header-center">
             <h2 className="section-h2">
-              {isAdmin ? 'Panel de Gestión & Reservas' : 'Reserva tu cita online'}
+              {isAdmin ? 'Panel de Gestión del Barbero' : 'Reserva tu cita online'}
             </h2>
             <p className="section-subtitle">
-              Elige tu servicio, selecciona día y hora libre (45 min por cita), indica tu
-              teléfono móvil y guarda la cita en tu calendario de Google o Apple.
+              {isAdmin
+                ? 'Gestiona tus citas reservadas, revisa los huecos libres que te quedan y configura tus horarios o días extra.'
+                : 'Sigue los 4 pasos para reservar tu hueco (45 min por cita). Más abajo tienes tu sección separada de Mis Citas.'}
             </p>
           </div>
 
-          <div className="booking-box">
-            {!session ? (
-              <div style={{ textAlign: 'center', padding: '24px 0' }}>
-                <p
-                  style={{
-                    color: '#CCCCCC',
-                    marginBottom: '24px',
-                    maxWidth: '460px',
-                    marginLeft: 'auto',
-                    marginRight: 'auto',
-                  }}
-                >
-                  Identifícate con tu cuenta de Google en un clic para elegir hora y
-                  gestionar tus citas pendientes.
-                </p>
-                <button type="button" onClick={handleGoogleLogin} className="btn-primary">
-                  Continuar con Google
+          {!session ? (
+            <div className="booking-box" style={{ textAlign: 'center', padding: '36px 24px' }}>
+              <p
+                style={{
+                  color: '#CCCCCC',
+                  marginBottom: '24px',
+                  maxWidth: '460px',
+                  marginLeft: 'auto',
+                  marginRight: 'auto',
+                }}
+              >
+                Identifícate con tu cuenta de Google en un clic para elegir hora y
+                gestionar tus citas pendientes.
+              </p>
+              <button type="button" onClick={handleGoogleLogin} className="btn-primary">
+                Continuar con Google
+              </button>
+            </div>
+          ) : isAdmin ? (
+            /* =====================================================================
+               VISTA EXCLUSIVA DEL BARBERO (SIN FORMULARIO DE PEDIR CITAS)
+               ===================================================================== */
+            <div className="booking-box">
+              {/* Cabecera del barbero */}
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: '12px',
+                  paddingBottom: '20px',
+                  marginBottom: '28px',
+                  borderBottom: '1px solid #2A2A2A',
+                }}
+              >
+                <div>
+                  <span style={{ color: '#8E8E8E', fontSize: '13px' }}>Conectado como </span>
+                  <strong style={{ color: '#FFFFFF' }}>{session.user.email}</strong>
+                  <span
+                    style={{
+                      marginLeft: '10px',
+                      backgroundColor: '#B8A36E',
+                      color: '#FFFFFF',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '3px 8px',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.08em',
+                    }}
+                  >
+                    Barbero
+                  </span>
+                </div>
+                <button type="button" onClick={handleLogout} className="btn-outline">
+                  Cerrar Sesión
                 </button>
               </div>
-            ) : (
-              <div>
-                {/* Cabecera de usuario conectado */}
+
+              {/* 1. AVISOS DE CLIENTES QUE HAN CANCELADO SU CITA */}
+              {adminClientCancelled.length > 0 && (
+                <div
+                  style={{
+                    backgroundColor: '#2A1215',
+                    border: '1px solid #8B2635',
+                    padding: '18px',
+                    marginBottom: '24px',
+                  }}
+                >
+                  <span
+                    className="booking-step-label"
+                    style={{ color: '#FFFFFF', marginBottom: '12px' }}
+                  >
+                    Aviso: Clientes que han cancelado su cita ({adminClientCancelled.length})
+                  </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    {adminClientCancelled.map((appt) => {
+                      const dObj = new Date(appt.start_time);
+                      const dStr = dObj.toLocaleDateString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        weekday: 'short',
+                        day: 'numeric',
+                        month: 'short',
+                      });
+                      const tStr = dObj.toLocaleTimeString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      const waMsg = `Hola ${appt.client_name}, he visto que has cancelado tu cita del ${dStr} a las ${tStr} en ${BARBER_CONFIG.brandName}. Si quieres reubicarla otro día, dime por aquí.`;
+                      return (
+                        <div
+                          key={appt.id}
+                          style={{
+                            backgroundColor: '#141414',
+                            border: '1px solid #8B2635',
+                            padding: '14px 16px',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '12px',
+                          }}
+                        >
+                          <div>
+                            <strong style={{ color: '#FFFFFF' }}>
+                              {appt.client_name} · {dStr} a las {tStr}
+                            </strong>
+                            <div style={{ fontSize: '13px', color: '#CCCCCC' }}>
+                              {appt.services?.name} · Tel: {appt.client_phone}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                            <a
+                              href={`https://wa.me/${formatWaPhone(
+                                appt.client_phone
+                              )}?text=${encodeURIComponent(waMsg)}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn-primary"
+                              style={{ padding: '10px 14px' }}
+                            >
+                              Escribir WhatsApp
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleDismissClientCancellation(appt.id)}
+                              className="btn-outline"
+                              style={{ padding: '10px 14px' }}
+                            >
+                              Entendido
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 2. AVISO PENDIENTE TRAS CAMBIAR TÚ UNA CITA A UN CLIENTE */}
+              {rescheduledToNotify.length > 0 && (
+                <div
+                  style={{
+                    backgroundColor: '#1E1E1E',
+                    border: '1px solid #B8A36E',
+                    padding: '18px',
+                    marginBottom: '24px',
+                  }}
+                >
+                  <span className="booking-step-label" style={{ marginBottom: '10px' }}>
+                    Cita reprogramada · Avisa al cliente por WhatsApp del nuevo horario
+                  </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    {rescheduledToNotify.map((appt) => {
+                      const dObj = new Date(appt.start_time);
+                      const dStr = dObj.toLocaleDateString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        weekday: 'long',
+                        day: 'numeric',
+                        month: 'short',
+                      });
+                      const tStr = dObj.toLocaleTimeString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      return (
+                        <div
+                          key={appt.id}
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '10px',
+                          }}
+                        >
+                          <span style={{ color: '#FFFFFF', fontSize: '14px' }}>
+                            <strong>{appt.client_name}</strong> movido al{' '}
+                            <span style={{ color: '#B8A36E', fontWeight: 700 }}>
+                              {dStr} · {tStr}
+                            </span>{' '}
+                            · Tel: {appt.client_phone}
+                          </span>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleNotifyClientOfReschedule(appt)}
+                              className="btn-primary"
+                              style={{ padding: '10px 16px' }}
+                            >
+                              Avisar por WhatsApp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRescheduledToNotify((prev) =>
+                                  prev.filter((item) => item.id !== appt.id)
+                                )
+                              }
+                              className="btn-outline"
+                              style={{ padding: '10px 14px' }}
+                            >
+                              Cerrar
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 3. AVISO PENDIENTE TRAS CANCELAR TÚ A UN CLIENTE */}
+              {barberCancelledToNotify.length > 0 && (
+                <div
+                  style={{
+                    backgroundColor: '#1E1E1E',
+                    border: '1px solid #B8A36E',
+                    padding: '18px',
+                    marginBottom: '24px',
+                  }}
+                >
+                  <span className="booking-step-label" style={{ marginBottom: '10px' }}>
+                    Cita cancelada · Avisa al cliente por WhatsApp para que se entere
+                  </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    {barberCancelledToNotify.map((appt) => {
+                      const dObj = new Date(appt.start_time);
+                      const dStr = dObj.toLocaleDateString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        weekday: 'short',
+                        day: 'numeric',
+                        month: 'short',
+                      });
+                      const tStr = dObj.toLocaleTimeString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      return (
+                        <div
+                          key={appt.id}
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '10px',
+                          }}
+                        >
+                          <span style={{ color: '#FFFFFF', fontSize: '14px' }}>
+                            <strong>{appt.client_name}</strong> ({dStr} · {tStr}) · Tel:{' '}
+                            {appt.client_phone}
+                          </span>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleNotifyClientOfBarberCancellation(appt)}
+                              className="btn-primary"
+                              style={{ padding: '10px 16px' }}
+                            >
+                              Avisar por WhatsApp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setBarberCancelledToNotify((prev) =>
+                                  prev.filter((item) => item.id !== appt.id)
+                                )
+                              }
+                              className="btn-outline"
+                              style={{ padding: '10px 14px' }}
+                            >
+                              Cerrar
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS Y AÑADIR DÍAS EXTRA (CITAS 45 MIN) */}
+              <div
+                style={{
+                  border: '1px solid #2A2A2A',
+                  backgroundColor: '#1E1E1E',
+                  marginBottom: '28px',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setScheduleDropdownOpen(!scheduleDropdownOpen)}
+                  style={{
+                    width: '100%',
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    color: '#FFFFFF',
+                    padding: '16px 18px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span
+                    className="font-heading"
+                    style={{
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      letterSpacing: '0.08em',
+                      textTransform: 'uppercase',
+                      color: '#B8A36E',
+                    }}
+                  >
+                    Configurar Horarios y Días Extra (Citas de 45 min)
+                  </span>
+                  <span style={{ color: '#B8A36E', fontWeight: 700, fontSize: '16px' }}>
+                    {scheduleDropdownOpen ? '▲ Cerrar' : '▼ Abrir'}
+                  </span>
+                </button>
+
+                {scheduleDropdownOpen && (
+                  <div
+                    style={{
+                      borderTop: '1px solid #2A2A2A',
+                      padding: '20px 18px',
+                      backgroundColor: '#141414',
+                    }}
+                  >
+                    <p style={{ color: '#CCCCCC', fontSize: '13px', marginBottom: '18px' }}>
+                      Activa o desactiva cada día de la semana y ajusta las horas de inicio y
+                      fin. La web calculará automáticamente todos los huecos de{' '}
+                      <strong style={{ color: '#FFFFFF' }}>45 minutos</strong> que quepan.
+                    </p>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '10px',
+                        marginBottom: '24px',
+                      }}
+                    >
+                      {ORDERED_WEEK_DAYS.map((dayObj) => {
+                        const cfg = weeklySchedule[dayObj.key] || {
+                          enabled: false,
+                          start: '16:15',
+                          end: '20:00',
+                        };
+                        const generated = cfg.enabled
+                          ? generateSlots45Min(cfg.start, cfg.end)
+                          : [];
+                        return (
+                          <div
+                            key={dayObj.key}
+                            style={{
+                              backgroundColor: '#1E1E1E',
+                              border: cfg.enabled
+                                ? '1px solid #B8A36E'
+                                : '1px solid #2A2A2A',
+                              padding: '12px 14px',
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: '10px',
+                            }}
+                          >
+                            <label
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '10px',
+                                minWidth: '130px',
+                                cursor: 'pointer',
+                                fontWeight: 700,
+                                color: cfg.enabled ? '#FFFFFF' : '#8E8E8E',
+                              }}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={cfg.enabled}
+                                onChange={() => handleToggleWeekDay(dayObj.key)}
+                                style={{ accentColor: '#B8A36E', width: '16px', height: '16px' }}
+                              />
+                              {dayObj.name}
+                            </label>
+
+                            {cfg.enabled ? (
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                }}
+                              >
+                                <input
+                                  type="time"
+                                  value={cfg.start}
+                                  onChange={(e) =>
+                                    handleChangeWeekDayTime(dayObj.key, 'start', e.target.value)
+                                  }
+                                  className="heritage-input"
+                                  style={{ width: 'auto', padding: '8px 10px' }}
+                                />
+                                <span style={{ color: '#8E8E8E' }}>a</span>
+                                <input
+                                  type="time"
+                                  value={cfg.end}
+                                  onChange={(e) =>
+                                    handleChangeWeekDayTime(dayObj.key, 'end', e.target.value)
+                                  }
+                                  className="heritage-input"
+                                  style={{ width: 'auto', padding: '8px 10px' }}
+                                />
+                                <span style={{ fontSize: '12px', color: '#B8A36E' }}>
+                                  ({generated.length} citas: {generated.join(', ')})
+                                </span>
+                              </div>
+                            ) : (
+                              <span style={{ fontSize: '13px', color: '#8E8E8E' }}>
+                                Cerrado
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      style={{
+                        borderTop: '1px solid #2A2A2A',
+                        paddingTop: '20px',
+                        marginBottom: '20px',
+                      }}
+                    >
+                      <span className="booking-step-label" style={{ marginBottom: '10px' }}>
+                        Habilitar un día extra puntual (ej. un martes o jueves concreto)
+                      </span>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: '10px',
+                          alignItems: 'center',
+                          marginBottom: '14px',
+                        }}
+                      >
+                        <input
+                          type="date"
+                          min={todayIsoMadrid}
+                          value={extraDateInput}
+                          onChange={(e) => setExtraDateInput(e.target.value)}
+                          className="heritage-input"
+                          style={{ width: 'auto', padding: '10px 12px' }}
+                        />
+                        <input
+                          type="time"
+                          value={extraStartInput}
+                          onChange={(e) => setExtraStartInput(e.target.value)}
+                          className="heritage-input"
+                          style={{ width: 'auto', padding: '10px 12px' }}
+                        />
+                        <span style={{ color: '#8E8E8E' }}>a</span>
+                        <input
+                          type="time"
+                          value={extraEndInput}
+                          onChange={(e) => setExtraEndInput(e.target.value)}
+                          className="heritage-input"
+                          style={{ width: 'auto', padding: '10px 12px' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddExtraDay}
+                          className="btn-outline"
+                          style={{ padding: '11px 16px' }}
+                        >
+                          + Añadir Día Extra
+                        </button>
+                      </div>
+
+                      {dateOverrides.length > 0 && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          {dateOverrides.map((ov) => {
+                            const ovSlots = generateSlots45Min(ov.start, ov.end);
+                            return (
+                              <div
+                                key={ov.date}
+                                style={{
+                                  backgroundColor: '#1E1E1E',
+                                  border: '1px solid #B8A36E',
+                                  padding: '10px 14px',
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                }}
+                              >
+                                <span style={{ fontSize: '13px', color: '#FFFFFF' }}>
+                                  <strong>{ov.date}</strong> · {ov.start} a {ov.end} (
+                                  {ovSlots.length} citas: {ovSlots.join(', ')})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveExtraDay(ov.date)}
+                                  className="btn-outline"
+                                  style={{ padding: '6px 12px', borderColor: '#8B2635' }}
+                                >
+                                  Quitar
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {scheduleSavedMsg && (
+                      <p
+                        style={{
+                          color: '#B8A36E',
+                          fontWeight: 700,
+                          fontSize: '14px',
+                          marginBottom: '14px',
+                        }}
+                      >
+                        {scheduleSavedMsg}
+                      </p>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={savingSchedule}
+                      onClick={handleSaveScheduleSettings}
+                      className="btn-primary"
+                      style={{ width: '100%' }}
+                    >
+                      {savingSchedule ? 'Guardando horarios...' : 'Guardar Cambios de Horario'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 5. VISOR DE CITAS QUE QUEDAN DISPONIBLES POR DÍA */}
+              <div
+                style={{
+                  backgroundColor: '#141414',
+                  border: '1px solid #2A2A2A',
+                  padding: '20px',
+                  marginBottom: '32px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '10px',
+                    marginBottom: '14px',
+                  }}
+                >
+                  <div>
+                    <span className="booking-step-label" style={{ marginBottom: '4px' }}>
+                      Citas Disponibles (Huecos Libres)
+                    </span>
+                    <p style={{ color: '#8E8E8E', fontSize: '13px' }}>
+                      Selecciona un día para ver qué huecos te quedan libres y cuáles ya están cogidos.
+                    </p>
+                  </div>
+                  {selectedDay && (
+                    <button
+                      type="button"
+                      onClick={handleCopyFreeSlots}
+                      className="btn-outline"
+                      style={{
+                        padding: '10px 14px',
+                        borderColor: '#B8A36E',
+                        color: '#B8A36E',
+                      }}
+                    >
+                      {copiedFreeSlotsMsg ? '¡Huecos copiados!' : 'Copiar huecos libres'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Selector de días */}
+                <div className="option-grid-4" style={{ marginBottom: '18px' }}>
+                  {openDays.map((day) => {
+                    const active = selectedDay?.isoDate === day.isoDate;
+                    return (
+                      <button
+                        key={day.isoDate}
+                        type="button"
+                        onClick={() => setSelectedDay(day)}
+                        className={`select-tile ${active ? 'active' : ''}`}
+                      >
+                        <div style={{ fontSize: '14px', fontWeight: 700 }}>{day.label}</div>
+                        <div
+                          style={{
+                            fontSize: '12px',
+                            marginTop: '4px',
+                            color: active ? '#FFFFFF' : '#8E8E8E',
+                          }}
+                        >
+                          {day.hoursLabel}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Resumen y cuadrícula de horas del día seleccionado */}
+                {selectedDay && (
+                  <div>
+                    <div
+                      style={{
+                        fontSize: '13px',
+                        fontWeight: 700,
+                        color: freeSlotsForSelectedDay.length > 0 ? '#B8A36E' : '#8E8E8E',
+                        marginBottom: '12px',
+                      }}
+                    >
+                      {selectedDay.label}: {freeSlotsForSelectedDay.length} hueco(s) libre(s) de{' '}
+                      {selectedDay.slots.length} totales
+                    </div>
+
+                    <div className="option-grid-5">
+                      {selectedDay.slots.map((slot) => {
+                        const bookedAppt = dayAppointmentsMap.get(slot);
+                        const isBooked = bookedSlots.includes(slot) || Boolean(bookedAppt);
+                        const isPastToday =
+                          selectedDay.isoDate === todayIsoMadrid &&
+                          timeToMinutes(slot) <= currentMinutesMadrid;
+
+                        return (
+                          <div
+                            key={slot}
+                            style={{
+                              backgroundColor: isBooked || isPastToday ? '#1A1A1A' : '#1E1E1E',
+                              border:
+                                isBooked || isPastToday
+                                  ? '1px solid #2A2A2A'
+                                  : '1px solid #B8A36E',
+                              padding: '12px 8px',
+                              textAlign: 'center',
+                              opacity: isBooked || isPastToday ? 0.55 : 1,
+                            }}
+                          >
+                            <div
+                              style={{
+                                fontSize: '15px',
+                                fontWeight: 700,
+                                color: isBooked || isPastToday ? '#8E8E8E' : '#FFFFFF',
+                              }}
+                            >
+                              {slot}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                marginTop: '4px',
+                                textTransform: 'uppercase',
+                                color: isBooked
+                                  ? '#8E8E8E'
+                                  : isPastToday
+                                  ? '#8E8E8E'
+                                  : '#B8A36E',
+                              }}
+                            >
+                              {isBooked
+                                ? bookedAppt?.client_name
+                                  ? bookedAppt.client_name.split(' ')[0]
+                                  : 'Ocupada'
+                                : isPastToday
+                                ? 'Pasada'
+                                : 'Libre'}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 6. FORMULARIO PARA REPROGRAMAR CITA DE UN CLIENTE A CUALQUIER DÍA Y HORA */}
+              {reschedulingAppt && (
+                <form
+                  onSubmit={handleConfirmReschedule}
+                  style={{
+                    backgroundColor: '#1E1E1E',
+                    border: '1px solid #B8A36E',
+                    padding: '20px',
+                    marginBottom: '28px',
+                  }}
+                >
+                  <span className="booking-step-label" style={{ marginBottom: '8px' }}>
+                    Cambiar cita de {reschedulingAppt.client_name} (Cualquier día y hora)
+                  </span>
+                  <p style={{ color: '#CCCCCC', fontSize: '13px', marginBottom: '14px' }}>
+                    Puedes elegir cualquier fecha (por ejemplo un martes) y la hora exacta a la
+                    que quieras atenderle, aunque esté fuera de tu horario habitual.
+                  </p>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '12px',
+                      alignItems: 'center',
+                      marginBottom: '16px',
+                    }}
+                  >
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '12px',
+                          color: '#8E8E8E',
+                          marginBottom: '4px',
+                        }}
+                      >
+                        Nueva fecha
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        min={todayIsoMadrid}
+                        value={rescheduleDate}
+                        onChange={(e) => setRescheduleDate(e.target.value)}
+                        className="heritage-input"
+                        style={{ width: 'auto', padding: '10px 14px' }}
+                      />
+                    </div>
+                    <div>
+                      <label
+                        style={{
+                          display: 'block',
+                          fontSize: '12px',
+                          color: '#8E8E8E',
+                          marginBottom: '4px',
+                        }}
+                      >
+                        Nueva hora
+                      </label>
+                      <input
+                        type="time"
+                        required
+                        value={rescheduleTime}
+                        onChange={(e) => setRescheduleTime(e.target.value)}
+                        className="heritage-input"
+                        style={{ width: 'auto', padding: '10px 14px' }}
+                      />
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                    <button
+                      type="submit"
+                      disabled={rescheduleLoading}
+                      className="btn-primary"
+                      style={{ padding: '12px 20px' }}
+                    >
+                      {rescheduleLoading ? 'Guardando cambio...' : 'Confirmar Nueva Fecha/Hora'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReschedulingAppt(null)}
+                      className="btn-outline"
+                      style={{ padding: '12px 18px' }}
+                    >
+                      Cancelar edición
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* 7. AGENDA DE CLIENTES RESERVADOS */}
+              <span className="booking-step-label" style={{ marginBottom: '14px' }}>
+                Agenda de Clientes Reservados ({adminUpcoming.length})
+              </span>
+
+              {adminUpcoming.length === 0 ? (
+                <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
+                  Aún no hay citas futuras reservadas.
+                </p>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  {adminUpcoming.map((appt) => {
+                    const dateObj = new Date(appt.start_time);
+                    const dayLabel = dateObj.toLocaleDateString('es-ES', {
+                      timeZone: 'Europe/Madrid',
+                      weekday: 'long',
+                      day: 'numeric',
+                      month: 'short',
+                    });
+                    const timeLabel = dateObj.toLocaleTimeString('es-ES', {
+                      timeZone: 'Europe/Madrid',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    const tomorrowBadge = isTomorrowMadrid(appt.start_time);
+
+                    return (
+                      <div
+                        key={appt.id}
+                        style={{
+                          backgroundColor: '#1E1E1E',
+                          border: tomorrowBadge
+                            ? '1px solid #B8A36E'
+                            : '1px solid #2A2A2A',
+                          padding: '16px',
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '14px',
+                        }}
+                      >
+                        <div>
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexWrap: 'wrap',
+                              alignItems: 'center',
+                              gap: '8px',
+                              marginBottom: '4px',
+                            }}
+                          >
+                            <strong style={{ color: '#FFFFFF', fontSize: '16px' }}>
+                              {dayLabel.charAt(0).toUpperCase() + dayLabel.slice(1)} ·{' '}
+                              {timeLabel}
+                            </strong>
+                            {tomorrowBadge && (
+                              <span
+                                style={{
+                                  backgroundColor: '#B8A36E',
+                                  color: '#FFFFFF',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  padding: '2px 8px',
+                                  textTransform: 'uppercase',
+                                }}
+                              >
+                                Mañana
+                              </span>
+                            )}
+                            {appt.rescheduled_by_barber && (
+                              <span
+                                style={{
+                                  border: '1px solid #B8A36E',
+                                  color: '#B8A36E',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  padding: '2px 8px',
+                                  textTransform: 'uppercase',
+                                }}
+                              >
+                                Reprogramada
+                              </span>
+                            )}
+                            {appt.reminder_sent && (
+                              <span
+                                style={{
+                                  border: '1px solid #B8A36E',
+                                  color: '#B8A36E',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  padding: '2px 8px',
+                                  textTransform: 'uppercase',
+                                }}
+                              >
+                                Recordado
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ color: '#CCCCCC', fontSize: '14px' }}>
+                            <strong>{appt.client_name}</strong> ·{' '}
+                            {appt.services?.name || 'Servicio'} · Tel:{' '}
+                            <span style={{ color: '#B8A36E', fontWeight: 700 }}>
+                              {appt.client_phone}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleBarberRemindClient(appt)}
+                            className="btn-primary"
+                            style={{ padding: '12px 14px' }}
+                          >
+                            {appt.reminder_sent ? 'Volver a Recordar' : 'Recordar WhatsApp'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openRescheduleEditor(appt)}
+                            className="btn-outline"
+                            style={{ padding: '12px 14px' }}
+                          >
+                            Cambiar Cita
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleBarberCancelClient(appt)}
+                            className="btn-outline"
+                            style={{
+                              padding: '12px 14px',
+                              borderColor: '#8B2635',
+                              color: '#FFFFFF',
+                            }}
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            /* =====================================================================
+               VISTA DE CLIENTES: DOS BLOQUES BIEN SEPARADOS (RESERVAR + MIS CITAS)
+               ===================================================================== */
+            <div>
+              {/* BLOQUE 1: FORMULARIO PARA RESERVAR NUEVA CITA */}
+              <div className="booking-box">
+                {/* Barra de sesión y acceso rápido a Mis Citas */}
                 <div
                   style={{
                     display: 'flex',
@@ -1084,781 +1980,39 @@ export default function BarberShopPage() {
                     justifyContent: 'space-between',
                     alignItems: 'center',
                     gap: '12px',
-                    paddingBottom: '20px',
-                    marginBottom: '28px',
+                    paddingBottom: '22px',
+                    marginBottom: '32px',
                     borderBottom: '1px solid #2A2A2A',
                   }}
                 >
                   <div>
                     <span style={{ color: '#8E8E8E', fontSize: '13px' }}>Conectado como </span>
                     <strong style={{ color: '#FFFFFF' }}>{session.user.email}</strong>
-                    {isAdmin && (
-                      <span
-                        style={{
-                          marginLeft: '10px',
-                          backgroundColor: '#B8A36E',
-                          color: '#FFFFFF',
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          padding: '3px 8px',
-                          textTransform: 'uppercase',
-                          letterSpacing: '0.08em',
-                        }}
-                      >
-                        Barbero
-                      </span>
-                    )}
                   </div>
-                  <button type="button" onClick={handleLogout} className="btn-outline">
-                    Cerrar Sesión
-                  </button>
-                </div>
-
-                {/* =========================================================
-                    PANEL EXCLUSIVO DEL BARBERO
-                   ========================================================= */}
-                {isAdmin && (
-                  <div
-                    style={{
-                      backgroundColor: '#141414',
-                      border: '1px solid #B8A36E',
-                      padding: '24px',
-                      marginBottom: '36px',
-                    }}
-                  >
-                    {/* 1. AVISOS DE CLIENTES QUE HAN CANCELADO SU CITA */}
-                    {adminClientCancelled.length > 0 && (
-                      <div
-                        style={{
-                          backgroundColor: '#2A1215',
-                          border: '1px solid #8B2635',
-                          padding: '18px',
-                          marginBottom: '24px',
-                        }}
-                      >
-                        <span
-                          className="booking-step-label"
-                          style={{ color: '#FFFFFF', marginBottom: '12px' }}
-                        >
-                          Aviso: Clientes que han cancelado su cita ({adminClientCancelled.length})
-                        </span>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                          {adminClientCancelled.map((appt) => {
-                            const dObj = new Date(appt.start_time);
-                            const dStr = dObj.toLocaleDateString('es-ES', {
-                              timeZone: 'Europe/Madrid',
-                              weekday: 'short',
-                              day: 'numeric',
-                              month: 'short',
-                            });
-                            const tStr = dObj.toLocaleTimeString('es-ES', {
-                              timeZone: 'Europe/Madrid',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            });
-                            const waMsg = `Hola ${appt.client_name}, he visto que has cancelado tu cita del ${dStr} a las ${tStr} en ${BARBER_CONFIG.brandName}. Si quieres reubicarla otro día, dime por aquí.`;
-                            return (
-                              <div
-                                key={appt.id}
-                                style={{
-                                  backgroundColor: '#141414',
-                                  border: '1px solid #8B2635',
-                                  padding: '14px 16px',
-                                  display: 'flex',
-                                  flexWrap: 'wrap',
-                                  justifyContent: 'space-between',
-                                  alignItems: 'center',
-                                  gap: '12px',
-                                }}
-                              >
-                                <div>
-                                  <strong style={{ color: '#FFFFFF' }}>
-                                    {appt.client_name} · {dStr} a las {tStr}
-                                  </strong>
-                                  <div style={{ fontSize: '13px', color: '#CCCCCC' }}>
-                                    {appt.services?.name} · Tel: {appt.client_phone}
-                                  </div>
-                                </div>
-                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                                  <a
-                                    href={`https://wa.me/${formatWaPhone(
-                                      appt.client_phone
-                                    )}?text=${encodeURIComponent(waMsg)}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="btn-primary"
-                                    style={{ padding: '10px 14px' }}
-                                  >
-                                    Escribir WhatsApp
-                                  </a>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDismissClientCancellation(appt.id)}
-                                    className="btn-outline"
-                                    style={{ padding: '10px 14px' }}
-                                  >
-                                    Entendido
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* 2. AVISO PENDIENTE TRAS CAMBIAR TÚ UNA CITA A UN CLIENTE */}
-                    {rescheduledToNotify.length > 0 && (
-                      <div
-                        style={{
-                          backgroundColor: '#1E1E1E',
-                          border: '1px solid #B8A36E',
-                          padding: '18px',
-                          marginBottom: '24px',
-                        }}
-                      >
-                        <span className="booking-step-label" style={{ marginBottom: '10px' }}>
-                          Cita reprogramada · Avisa al cliente por WhatsApp del nuevo horario
-                        </span>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                          {rescheduledToNotify.map((appt) => {
-                            const dObj = new Date(appt.start_time);
-                            const dStr = dObj.toLocaleDateString('es-ES', {
-                              timeZone: 'Europe/Madrid',
-                              weekday: 'long',
-                              day: 'numeric',
-                              month: 'short',
-                            });
-                            const tStr = dObj.toLocaleTimeString('es-ES', {
-                              timeZone: 'Europe/Madrid',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            });
-                            return (
-                              <div
-                                key={appt.id}
-                                style={{
-                                  display: 'flex',
-                                  flexWrap: 'wrap',
-                                  justifyContent: 'space-between',
-                                  alignItems: 'center',
-                                  gap: '10px',
-                                }}
-                              >
-                                <span style={{ color: '#FFFFFF', fontSize: '14px' }}>
-                                  <strong>{appt.client_name}</strong> movido al{' '}
-                                  <span style={{ color: '#B8A36E', fontWeight: 700 }}>
-                                    {dStr} · {tStr}
-                                  </span>{' '}
-                                  · Tel: {appt.client_phone}
-                                </span>
-                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleNotifyClientOfReschedule(appt)}
-                                    className="btn-primary"
-                                    style={{ padding: '10px 16px' }}
-                                  >
-                                    Avisar por WhatsApp
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setRescheduledToNotify((prev) =>
-                                        prev.filter((item) => item.id !== appt.id)
-                                      )
-                                    }
-                                    className="btn-outline"
-                                    style={{ padding: '10px 14px' }}
-                                  >
-                                    Cerrar
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* 3. AVISO PENDIENTE TRAS CANCELAR TÚ A UN CLIENTE */}
-                    {barberCancelledToNotify.length > 0 && (
-                      <div
-                        style={{
-                          backgroundColor: '#1E1E1E',
-                          border: '1px solid #B8A36E',
-                          padding: '18px',
-                          marginBottom: '24px',
-                        }}
-                      >
-                        <span className="booking-step-label" style={{ marginBottom: '10px' }}>
-                          Cita cancelada · Avisa al cliente por WhatsApp para que se entere
-                        </span>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                          {barberCancelledToNotify.map((appt) => {
-                            const dObj = new Date(appt.start_time);
-                            const dStr = dObj.toLocaleDateString('es-ES', {
-                              timeZone: 'Europe/Madrid',
-                              weekday: 'short',
-                              day: 'numeric',
-                              month: 'short',
-                            });
-                            const tStr = dObj.toLocaleTimeString('es-ES', {
-                              timeZone: 'Europe/Madrid',
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            });
-                            return (
-                              <div
-                                key={appt.id}
-                                style={{
-                                  display: 'flex',
-                                  flexWrap: 'wrap',
-                                  justifyContent: 'space-between',
-                                  alignItems: 'center',
-                                  gap: '10px',
-                                }}
-                              >
-                                <span style={{ color: '#FFFFFF', fontSize: '14px' }}>
-                                  <strong>{appt.client_name}</strong> ({dStr} · {tStr}) · Tel:{' '}
-                                  {appt.client_phone}
-                                </span>
-                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleNotifyClientOfBarberCancellation(appt)}
-                                    className="btn-primary"
-                                    style={{ padding: '10px 16px' }}
-                                  >
-                                    Avisar por WhatsApp
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setBarberCancelledToNotify((prev) =>
-                                        prev.filter((item) => item.id !== appt.id)
-                                      )
-                                    }
-                                    className="btn-outline"
-                                    style={{ padding: '10px 14px' }}
-                                  >
-                                    Cerrar
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS Y AÑADIR DÍAS EXTRA (CITAS 45 MIN) */}
-                    <div
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                    <a
+                      href="#mis-citas"
+                      className="btn-outline"
                       style={{
-                        border: '1px solid #2A2A2A',
-                        backgroundColor: '#1E1E1E',
-                        marginBottom: '28px',
+                        padding: '10px 16px',
+                        borderColor: '#B8A36E',
+                        color: '#B8A36E',
                       }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setScheduleDropdownOpen(!scheduleDropdownOpen)}
-                        style={{
-                          width: '100%',
-                          backgroundColor: 'transparent',
-                          border: 'none',
-                          color: '#FFFFFF',
-                          padding: '16px 18px',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          cursor: 'pointer',
-                          textAlign: 'left',
-                        }}
-                      >
-                        <span
-                          className="font-heading"
-                          style={{
-                            fontSize: '13px',
-                            fontWeight: 700,
-                            letterSpacing: '0.08em',
-                            textTransform: 'uppercase',
-                            color: '#B8A36E',
-                          }}
-                        >
-                          Configurar Horarios y Días Extra (Citas de 45 min)
-                        </span>
-                        <span style={{ color: '#B8A36E', fontWeight: 700, fontSize: '16px' }}>
-                          {scheduleDropdownOpen ? '▲ Cerrar' : '▼ Abrir'}
-                        </span>
-                      </button>
-
-                      {scheduleDropdownOpen && (
-                        <div
-                          style={{
-                            borderTop: '1px solid #2A2A2A',
-                            padding: '20px 18px',
-                            backgroundColor: '#141414',
-                          }}
-                        >
-                          <p style={{ color: '#CCCCCC', fontSize: '13px', marginBottom: '18px' }}>
-                            Activa o desactiva cada día de la semana y ajusta las horas de inicio y
-                            fin. La web calculará automáticamente todos los huecos de{' '}
-                            <strong style={{ color: '#FFFFFF' }}>45 minutos</strong> que quepan.
-                          </p>
-
-                          <div
-                            style={{
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: '10px',
-                              marginBottom: '24px',
-                            }}
-                          >
-                            {ORDERED_WEEK_DAYS.map((dayObj) => {
-                              const cfg = weeklySchedule[dayObj.key] || {
-                                enabled: false,
-                                start: '16:15',
-                                end: '20:00',
-                              };
-                              const generated = cfg.enabled
-                                ? generateSlots45Min(cfg.start, cfg.end)
-                                : [];
-                              return (
-                                <div
-                                  key={dayObj.key}
-                                  style={{
-                                    backgroundColor: '#1E1E1E',
-                                    border: cfg.enabled
-                                      ? '1px solid #B8A36E'
-                                      : '1px solid #2A2A2A',
-                                    padding: '12px 14px',
-                                    display: 'flex',
-                                    flexWrap: 'wrap',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: '10px',
-                                  }}
-                                >
-                                  <label
-                                    style={{
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '10px',
-                                      minWidth: '130px',
-                                      cursor: 'pointer',
-                                      fontWeight: 700,
-                                      color: cfg.enabled ? '#FFFFFF' : '#8E8E8E',
-                                    }}
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      checked={cfg.enabled}
-                                      onChange={() => handleToggleWeekDay(dayObj.key)}
-                                      style={{ accentColor: '#B8A36E', width: '16px', height: '16px' }}
-                                    />
-                                    {dayObj.name}
-                                  </label>
-
-                                  {cfg.enabled ? (
-                                    <div
-                                      style={{
-                                        display: 'flex',
-                                        flexWrap: 'wrap',
-                                        alignItems: 'center',
-                                        gap: '10px',
-                                      }}
-                                    >
-                                      <input
-                                        type="time"
-                                        value={cfg.start}
-                                        onChange={(e) =>
-                                          handleChangeWeekDayTime(dayObj.key, 'start', e.target.value)
-                                        }
-                                        className="heritage-input"
-                                        style={{ width: 'auto', padding: '8px 10px' }}
-                                      />
-                                      <span style={{ color: '#8E8E8E' }}>a</span>
-                                      <input
-                                        type="time"
-                                        value={cfg.end}
-                                        onChange={(e) =>
-                                          handleChangeWeekDayTime(dayObj.key, 'end', e.target.value)
-                                        }
-                                        className="heritage-input"
-                                        style={{ width: 'auto', padding: '8px 10px' }}
-                                      />
-                                      <span style={{ fontSize: '12px', color: '#B8A36E' }}>
-                                        ({generated.length} citas: {generated.join(', ')})
-                                      </span>
-                                    </div>
-                                  ) : (
-                                    <span style={{ fontSize: '13px', color: '#8E8E8E' }}>
-                                      Cerrado
-                                    </span>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          <div
-                            style={{
-                              borderTop: '1px solid #2A2A2A',
-                              paddingTop: '20px',
-                              marginBottom: '20px',
-                            }}
-                          >
-                            <span className="booking-step-label" style={{ marginBottom: '10px' }}>
-                              Habilitar un día extra puntual (ej. un martes o jueves concreto)
-                            </span>
-                            <div
-                              style={{
-                                display: 'flex',
-                                flexWrap: 'wrap',
-                                gap: '10px',
-                                alignItems: 'center',
-                                marginBottom: '14px',
-                              }}
-                            >
-                              <input
-                                type="date"
-                                min={todayIsoMadrid}
-                                value={extraDateInput}
-                                onChange={(e) => setExtraDateInput(e.target.value)}
-                                className="heritage-input"
-                                style={{ width: 'auto', padding: '10px 12px' }}
-                              />
-                              <input
-                                type="time"
-                                value={extraStartInput}
-                                onChange={(e) => setExtraStartInput(e.target.value)}
-                                className="heritage-input"
-                                style={{ width: 'auto', padding: '10px 12px' }}
-                              />
-                              <span style={{ color: '#8E8E8E' }}>a</span>
-                              <input
-                                type="time"
-                                value={extraEndInput}
-                                onChange={(e) => setExtraEndInput(e.target.value)}
-                                className="heritage-input"
-                                style={{ width: 'auto', padding: '10px 12px' }}
-                              />
-                              <button
-                                type="button"
-                                onClick={handleAddExtraDay}
-                                className="btn-outline"
-                                style={{ padding: '11px 16px' }}
-                              >
-                                + Añadir Día Extra
-                              </button>
-                            </div>
-
-                            {dateOverrides.length > 0 && (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                                {dateOverrides.map((ov) => {
-                                  const ovSlots = generateSlots45Min(ov.start, ov.end);
-                                  return (
-                                    <div
-                                      key={ov.date}
-                                      style={{
-                                        backgroundColor: '#1E1E1E',
-                                        border: '1px solid #B8A36E',
-                                        padding: '10px 14px',
-                                        display: 'flex',
-                                        flexWrap: 'wrap',
-                                        justifyContent: 'space-between',
-                                        alignItems: 'center',
-                                        gap: '10px',
-                                      }}
-                                    >
-                                      <span style={{ fontSize: '13px', color: '#FFFFFF' }}>
-                                        <strong>{ov.date}</strong> · {ov.start} a {ov.end} (
-                                        {ovSlots.length} citas: {ovSlots.join(', ')})
-                                      </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleRemoveExtraDay(ov.date)}
-                                        className="btn-outline"
-                                        style={{ padding: '6px 12px', borderColor: '#8B2635' }}
-                                      >
-                                        Quitar
-                                      </button>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-
-                          {scheduleSavedMsg && (
-                            <p
-                              style={{
-                                color: '#B8A36E',
-                                fontWeight: 700,
-                                fontSize: '14px',
-                                marginBottom: '14px',
-                              }}
-                            >
-                              {scheduleSavedMsg}
-                            </p>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={savingSchedule}
-                            onClick={handleSaveScheduleSettings}
-                            className="btn-primary"
-                            style={{ width: '100%' }}
-                          >
-                            {savingSchedule ? 'Guardando horarios...' : 'Guardar Cambios de Horario'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* 5. FORMULARIO PARA REPROGRAMAR CITA DE UN CLIENTE A CUALQUIER DÍA Y HORA */}
-                    {reschedulingAppt && (
-                      <form
-                        onSubmit={handleConfirmReschedule}
-                        style={{
-                          backgroundColor: '#1E1E1E',
-                          border: '1px solid #B8A36E',
-                          padding: '20px',
-                          marginBottom: '24px',
-                        }}
-                      >
-                        <span className="booking-step-label" style={{ marginBottom: '8px' }}>
-                          Cambiar cita de {reschedulingAppt.client_name} (Cualquier día y hora)
-                        </span>
-                        <p style={{ color: '#CCCCCC', fontSize: '13px', marginBottom: '14px' }}>
-                          Puedes elegir cualquier fecha (por ejemplo un martes) y la hora exacta a la
-                          que quieras atenderle, aunque esté fuera de tu horario habitual.
-                        </p>
-                        <div
-                          style={{
-                            display: 'flex',
-                            flexWrap: 'wrap',
-                            gap: '12px',
-                            alignItems: 'center',
-                            marginBottom: '16px',
-                          }}
-                        >
-                          <div>
-                            <label
-                              style={{
-                                display: 'block',
-                                fontSize: '12px',
-                                color: '#8E8E8E',
-                                marginBottom: '4px',
-                              }}
-                            >
-                              Nueva fecha
-                            </label>
-                            <input
-                              type="date"
-                              required
-                              min={todayIsoMadrid}
-                              value={rescheduleDate}
-                              onChange={(e) => setRescheduleDate(e.target.value)}
-                              className="heritage-input"
-                              style={{ width: 'auto', padding: '10px 14px' }}
-                            />
-                          </div>
-                          <div>
-                            <label
-                              style={{
-                                display: 'block',
-                                fontSize: '12px',
-                                color: '#8E8E8E',
-                                marginBottom: '4px',
-                              }}
-                            >
-                              Nueva hora
-                            </label>
-                            <input
-                              type="time"
-                              required
-                              value={rescheduleTime}
-                              onChange={(e) => setRescheduleTime(e.target.value)}
-                              className="heritage-input"
-                              style={{ width: 'auto', padding: '10px 14px' }}
-                            />
-                          </div>
-                        </div>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
-                          <button
-                            type="submit"
-                            disabled={rescheduleLoading}
-                            className="btn-primary"
-                            style={{ padding: '12px 20px' }}
-                          >
-                            {rescheduleLoading ? 'Guardando cambio...' : 'Confirmar Nueva Fecha/Hora'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setReschedulingAppt(null)}
-                            className="btn-outline"
-                            style={{ padding: '12px 18px' }}
-                          >
-                            Cancelar edición
-                          </button>
-                        </div>
-                      </form>
-                    )}
-
-                    {/* 6. LISTA COMPLETA DE CLIENTES RESERVADOS */}
-                    <span className="booking-step-label" style={{ marginBottom: '14px' }}>
-                      Agenda de Clientes Reservados ({adminUpcoming.length})
-                    </span>
-
-                    {adminUpcoming.length === 0 ? (
-                      <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
-                        Aún no hay citas futuras reservadas.
-                      </p>
-                    ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                        {adminUpcoming.map((appt) => {
-                          const dateObj = new Date(appt.start_time);
-                          const dayLabel = dateObj.toLocaleDateString('es-ES', {
-                            timeZone: 'Europe/Madrid',
-                            weekday: 'long',
-                            day: 'numeric',
-                            month: 'short',
-                          });
-                          const timeLabel = dateObj.toLocaleTimeString('es-ES', {
-                            timeZone: 'Europe/Madrid',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          });
-                          const tomorrowBadge = isTomorrowMadrid(appt.start_time);
-
-                          return (
-                            <div
-                              key={appt.id}
-                              style={{
-                                backgroundColor: '#1E1E1E',
-                                border: tomorrowBadge
-                                  ? '1px solid #B8A36E'
-                                  : '1px solid #2A2A2A',
-                                padding: '16px',
-                                display: 'flex',
-                                flexWrap: 'wrap',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                gap: '14px',
-                              }}
-                            >
-                              <div>
-                                <div
-                                  style={{
-                                    display: 'flex',
-                                    flexWrap: 'wrap',
-                                    alignItems: 'center',
-                                    gap: '8px',
-                                    marginBottom: '4px',
-                                  }}
-                                >
-                                  <strong style={{ color: '#FFFFFF', fontSize: '16px' }}>
-                                    {dayLabel.charAt(0).toUpperCase() + dayLabel.slice(1)} ·{' '}
-                                    {timeLabel}
-                                  </strong>
-                                  {tomorrowBadge && (
-                                    <span
-                                      style={{
-                                        backgroundColor: '#B8A36E',
-                                        color: '#FFFFFF',
-                                        fontSize: '11px',
-                                        fontWeight: 700,
-                                        padding: '2px 8px',
-                                        textTransform: 'uppercase',
-                                      }}
-                                    >
-                                      Mañana
-                                    </span>
-                                  )}
-                                  {appt.rescheduled_by_barber && (
-                                    <span
-                                      style={{
-                                        border: '1px solid #B8A36E',
-                                        color: '#B8A36E',
-                                        fontSize: '11px',
-                                        fontWeight: 700,
-                                        padding: '2px 8px',
-                                        textTransform: 'uppercase',
-                                      }}
-                                    >
-                                      Reprogramada
-                                    </span>
-                                  )}
-                                  {appt.reminder_sent && (
-                                    <span
-                                      style={{
-                                        border: '1px solid #B8A36E',
-                                        color: '#B8A36E',
-                                        fontSize: '11px',
-                                        fontWeight: 700,
-                                        padding: '2px 8px',
-                                        textTransform: 'uppercase',
-                                      }}
-                                    >
-                                      Recordado
-                                    </span>
-                                  )}
-                                </div>
-                                <div style={{ color: '#CCCCCC', fontSize: '14px' }}>
-                                  <strong>{appt.client_name}</strong> ·{' '}
-                                  {appt.services?.name || 'Servicio'} · Tel:{' '}
-                                  <span style={{ color: '#B8A36E', fontWeight: 700 }}>
-                                    {appt.client_phone}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                                <button
-                                  type="button"
-                                  onClick={() => handleBarberRemindClient(appt)}
-                                  className="btn-primary"
-                                  style={{ padding: '12px 14px' }}
-                                >
-                                  {appt.reminder_sent ? 'Volver a Recordar' : 'Recordar WhatsApp'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openRescheduleEditor(appt)}
-                                  className="btn-outline"
-                                  style={{ padding: '12px 14px' }}
-                                >
-                                  Cambiar Cita
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleBarberCancelClient(appt)}
-                                  className="btn-outline"
-                                  style={{
-                                    padding: '12px 14px',
-                                    borderColor: '#8B2635',
-                                    color: '#FFFFFF',
-                                  }}
-                                >
-                                  Cancelar
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                      Ver Mis Citas ({userAppointments.length}) ↓
+                    </a>
+                    <button type="button" onClick={handleLogout} className="btn-outline">
+                      Cerrar Sesión
+                    </button>
                   </div>
-                )}
+                </div>
 
-                {/* Mensajes de confirmación o error + Botones Google Calendar y Apple Calendar */}
+                {/* Mensaje tras confirmar cita */}
                 {feedback.text && (
                   <div
                     style={{
-                      padding: '20px',
-                      marginBottom: '24px',
+                      padding: '22px',
+                      marginBottom: '32px',
                       backgroundColor: feedback.type === 'success' ? '#1E1E1E' : '#2A1215',
                       border:
                         feedback.type === 'success'
@@ -1914,87 +2068,107 @@ export default function BarberShopPage() {
                 )}
 
                 <form onSubmit={handleConfirmBooking}>
-                  <span className="booking-step-label">1. Elige tu servicio</span>
-                  <div className="option-grid-2">
-                    {services.map((srv) => {
-                      const active = selectedServiceId === srv.id;
-                      return (
-                        <button
-                          key={srv.id}
-                          type="button"
-                          onClick={() => setSelectedServiceId(srv.id)}
-                          className={`select-tile ${active ? 'active' : ''}`}
-                        >
-                          <div style={{ fontSize: '16px', fontWeight: 700, marginBottom: '4px' }}>
-                            {srv.name}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: '13px',
-                              fontWeight: 700,
-                              color: active ? '#FFFFFF' : '#B8A36E',
-                            }}
+                  {/* PASO 1 */}
+                  <div style={{ marginBottom: '36px' }}>
+                    <span className="booking-step-label" style={{ marginBottom: '14px' }}>
+                      Paso 1 · Elige tu servicio
+                    </span>
+                    <div className="option-grid-2">
+                      {services.map((srv) => {
+                        const active = selectedServiceId === srv.id;
+                        return (
+                          <button
+                            key={srv.id}
+                            type="button"
+                            onClick={() => setSelectedServiceId(srv.id)}
+                            className={`select-tile ${active ? 'active' : ''}`}
                           >
-                            {Number(srv.price).toFixed(2).replace('.', ',')} € ·{' '}
-                            {srv.duration_minutes} MIN
-                          </div>
-                        </button>
-                      );
-                    })}
+                            <div style={{ fontSize: '16px', fontWeight: 700, marginBottom: '4px' }}>
+                              {srv.name}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: '13px',
+                                fontWeight: 700,
+                                color: active ? '#FFFFFF' : '#B8A36E',
+                              }}
+                            >
+                              {Number(srv.price).toFixed(2).replace('.', ',')} € ·{' '}
+                              {srv.duration_minutes} MIN
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <span className="booking-step-label">2. Elige día disponible</span>
-                  <div className="option-grid-4">
-                    {openDays.map((day) => {
-                      const active = selectedDay?.isoDate === day.isoDate;
-                      return (
-                        <button
-                          key={day.isoDate}
-                          type="button"
-                          onClick={() => setSelectedDay(day)}
-                          className={`select-tile ${active ? 'active' : ''}`}
-                        >
-                          <div style={{ fontSize: '14px', fontWeight: 700 }}>{day.label}</div>
-                          <div
-                            style={{
-                              fontSize: '12px',
-                              marginTop: '4px',
-                              color: active ? '#FFFFFF' : '#8E8E8E',
-                            }}
+                  {/* PASO 2 */}
+                  <div style={{ marginBottom: '36px' }}>
+                    <span className="booking-step-label" style={{ marginBottom: '14px' }}>
+                      Paso 2 · Elige día disponible
+                    </span>
+                    <div className="option-grid-4">
+                      {openDays.map((day) => {
+                        const active = selectedDay?.isoDate === day.isoDate;
+                        return (
+                          <button
+                            key={day.isoDate}
+                            type="button"
+                            onClick={() => setSelectedDay(day)}
+                            className={`select-tile ${active ? 'active' : ''}`}
                           >
-                            {day.hoursLabel}
-                          </div>
-                        </button>
-                      );
-                    })}
+                            <div style={{ fontSize: '14px', fontWeight: 700 }}>{day.label}</div>
+                            <div
+                              style={{
+                                fontSize: '12px',
+                                marginTop: '4px',
+                                color: active ? '#FFFFFF' : '#8E8E8E',
+                              }}
+                            >
+                              {day.hoursLabel}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <span className="booking-step-label">3. Elige hora libre</span>
-                  <div className="option-grid-5">
-                    {selectedDay?.slots.map((slot) => {
-                      const isBooked = bookedSlots.includes(slot);
-                      const isPastToday =
-                        selectedDay.isoDate === todayIsoMadrid &&
-                        timeToMinutes(slot) <= currentMinutesMadrid;
-                      const disabled = isBooked || isPastToday;
-                      const active = selectedTime === slot;
-                      return (
-                        <button
-                          key={slot}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => setSelectedTime(slot)}
-                          className={`select-tile ${active ? 'active' : ''}`}
-                        >
-                          <div style={{ fontSize: '15px', fontWeight: 700 }}>{slot}</div>
-                        </button>
-                      );
-                    })}
+                  {/* PASO 3 */}
+                  <div style={{ marginBottom: '36px' }}>
+                    <span className="booking-step-label" style={{ marginBottom: '14px' }}>
+                      Paso 3 · Elige hora libre
+                    </span>
+                    <div className="option-grid-5">
+                      {selectedDay?.slots.map((slot) => {
+                        const isBooked = bookedSlots.includes(slot);
+                        const isPastToday =
+                          selectedDay.isoDate === todayIsoMadrid &&
+                          timeToMinutes(slot) <= currentMinutesMadrid;
+                        const disabled = isBooked || isPastToday;
+                        const active = selectedTime === slot;
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => setSelectedTime(slot)}
+                            className={`select-tile ${active ? 'active' : ''}`}
+                          >
+                            <div style={{ fontSize: '15px', fontWeight: 700 }}>{slot}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
 
-                  <div style={{ marginBottom: '28px' }}>
-                    <label htmlFor="clientPhone" className="booking-step-label">
-                      4. Tu número de teléfono (Obligatorio para aviso por WhatsApp) *
+                  {/* PASO 4 */}
+                  <div style={{ marginBottom: '32px' }}>
+                    <label
+                      htmlFor="clientPhone"
+                      className="booking-step-label"
+                      style={{ marginBottom: '12px' }}
+                    >
+                      Paso 4 · Tu número de teléfono (Obligatorio para aviso por WhatsApp) *
                     </label>
                     <input
                       id="clientPhone"
@@ -2006,7 +2180,7 @@ export default function BarberShopPage() {
                       className="heritage-input"
                     />
                     {!isPhoneValid && (
-                      <p style={{ color: '#B8A36E', fontSize: '13px', marginTop: '8px' }}>
+                      <p style={{ color: '#B8A36E', fontSize: '13px', marginTop: '10px' }}>
                         Introduce un teléfono móvil válido (9 dígitos) para poder confirmar tu cita.
                       </p>
                     )}
@@ -2027,218 +2201,239 @@ export default function BarberShopPage() {
                       : `Confirmar cita · ${selectedTime}`}
                   </button>
                 </form>
+              </div>
 
-                {/* MIS CITAS */}
+              {/* BLOQUE 2 (SEPARADO): MIS CITAS PENDIENTES */}
+              <div
+                id="mis-citas"
+                className="booking-box"
+                style={{
+                  marginTop: '56px',
+                  scrollMarginTop: '100px',
+                }}
+              >
                 <div
                   style={{
-                    marginTop: '40px',
-                    paddingTop: '28px',
-                    borderTop: '1px solid #2A2A2A',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '14px',
+                    paddingBottom: '20px',
+                    marginBottom: '24px',
+                    borderBottom: '1px solid #2A2A2A',
                   }}
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: '10px',
-                      marginBottom: '12px',
-                    }}
-                  >
-                    <span className="booking-step-label" style={{ marginBottom: 0 }}>
-                      Mis citas
-                    </span>
-                    <a
-                      href={getAppleAutoSyncUrl(session.user.id)}
-                      className="btn-outline"
+                  <div>
+                    <h3
+                      className="font-heading"
                       style={{
-                        padding: '8px 14px',
-                        fontSize: '11px',
-                        borderColor: '#B8A36E',
-                        color: '#B8A36E',
+                        fontSize: '22px',
+                        fontWeight: 800,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em',
+                        color: '#FFFFFF',
+                        marginBottom: '6px',
                       }}
                     >
-                      Sincronizar Auto con Apple Calendar
-                    </a>
+                      Mis Citas ({userAppointments.length})
+                    </h3>
+                    <p style={{ color: '#8E8E8E', fontSize: '13px' }}>
+                      Aquí tienes tus reservas confirmadas, avisos de cambio y botones para tu calendario.
+                    </p>
                   </div>
 
-                  {userAppointments.length === 0 ? (
-                    <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
-                      No tienes ninguna cita pendiente ahora mismo.
-                    </p>
-                  ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      {userAppointments.map((appt) => {
-                        const dateObj = new Date(appt.start_time);
-                        const formattedDate = dateObj.toLocaleDateString('es-ES', {
+                  <a
+                    href={getAppleAutoSyncUrl(session.user.id)}
+                    className="btn-outline"
+                    style={{
+                      padding: '10px 16px',
+                      fontSize: '12px',
+                      borderColor: '#B8A36E',
+                      color: '#B8A36E',
+                    }}
+                  >
+                    Sincronizar Auto con Apple Calendar
+                  </a>
+                </div>
+
+                {userAppointments.length === 0 ? (
+                  <p style={{ color: '#8E8E8E', fontSize: '14px', padding: '12px 0' }}>
+                    No tienes ninguna cita pendiente ahora mismo. Puedes reservar arriba en 1 minuto.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+                    {userAppointments.map((appt) => {
+                      const dateObj = new Date(appt.start_time);
+                      const formattedDate = dateObj.toLocaleDateString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        weekday: 'long',
+                        day: 'numeric',
+                        month: 'long',
+                      });
+                      const formattedTime = dateObj.toLocaleTimeString('es-ES', {
+                        timeZone: 'Europe/Madrid',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      const wasCancelledByBarber =
+                        appt.status === 'cancelled' && appt.cancelled_by === 'barber';
+                      const wasRescheduledByBarber =
+                        appt.status === 'confirmed' && appt.rescheduled_by_barber;
+
+                      let previousFormatted = '';
+                      if (wasRescheduledByBarber && appt.previous_start_time) {
+                        const prevObj = new Date(appt.previous_start_time);
+                        const prevDay = prevObj.toLocaleDateString('es-ES', {
                           timeZone: 'Europe/Madrid',
-                          weekday: 'long',
+                          weekday: 'short',
                           day: 'numeric',
-                          month: 'long',
+                          month: 'short',
                         });
-                        const formattedTime = dateObj.toLocaleTimeString('es-ES', {
+                        const prevTime = prevObj.toLocaleTimeString('es-ES', {
                           timeZone: 'Europe/Madrid',
                           hour: '2-digit',
                           minute: '2-digit',
                         });
-                        const wasCancelledByBarber =
-                          appt.status === 'cancelled' && appt.cancelled_by === 'barber';
-                        const wasRescheduledByBarber =
-                          appt.status === 'confirmed' && appt.rescheduled_by_barber;
+                        previousFormatted = `${prevDay} a las ${prevTime}`;
+                      }
 
-                        let previousFormatted = '';
-                        if (wasRescheduledByBarber && appt.previous_start_time) {
-                          const prevObj = new Date(appt.previous_start_time);
-                          const prevDay = prevObj.toLocaleDateString('es-ES', {
-                            timeZone: 'Europe/Madrid',
-                            weekday: 'short',
-                            day: 'numeric',
-                            month: 'short',
-                          });
-                          const prevTime = prevObj.toLocaleTimeString('es-ES', {
-                            timeZone: 'Europe/Madrid',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          });
-                          previousFormatted = `${prevDay} a las ${prevTime}`;
-                        }
+                      const calLink = buildGoogleCalendarUrl({
+                        serviceName: appt.services?.name || 'Barbería',
+                        startTime: appt.start_time,
+                        endTime: appt.end_time,
+                      });
 
-                        const calLink = buildGoogleCalendarUrl({
-                          serviceName: appt.services?.name || 'Barbería',
-                          startTime: appt.start_time,
-                          endTime: appt.end_time,
-                        });
-
-                        return (
-                          <div
-                            key={appt.id}
-                            style={{
-                              backgroundColor: wasCancelledByBarber ? '#2A1215' : '#1E1E1E',
-                              border: wasCancelledByBarber
-                                ? '1px solid #8B2635'
-                                : wasRescheduledByBarber
-                                ? '1px solid #B8A36E'
-                                : '1px solid #2A2A2A',
-                              padding: '16px 20px',
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              gap: '12px',
-                            }}
-                          >
-                            <div>
-                              <div
-                                style={{
-                                  display: 'flex',
-                                  flexWrap: 'wrap',
-                                  alignItems: 'center',
-                                  gap: '8px',
-                                  fontWeight: 700,
-                                  color: '#FFFFFF',
-                                }}
-                              >
-                                <span>
-                                  {appt.services?.name || 'Servicio'} · {formattedTime}
-                                </span>
-                                {wasCancelledByBarber && (
-                                  <span
-                                    style={{
-                                      backgroundColor: '#8B2635',
-                                      color: '#FFFFFF',
-                                      fontSize: '11px',
-                                      padding: '2px 8px',
-                                      textTransform: 'uppercase',
-                                    }}
-                                  >
-                                    Cancelada por la barbería
-                                  </span>
-                                )}
-                                {wasRescheduledByBarber && (
-                                  <span
-                                    style={{
-                                      backgroundColor: '#B8A36E',
-                                      color: '#FFFFFF',
-                                      fontSize: '11px',
-                                      padding: '2px 8px',
-                                      textTransform: 'uppercase',
-                                    }}
-                                  >
-                                    Modificada por la barbería
-                                  </span>
-                                )}
-                              </div>
-                              <div style={{ fontSize: '13px', color: '#CCCCCC', marginTop: '4px' }}>
-                                {formattedDate} · Tel: {appt.client_phone}
-                              </div>
-                              {wasRescheduledByBarber && (
-                                <div style={{ fontSize: '13px', color: '#B8A36E', marginTop: '6px' }}>
-                                  Tu cita ha sido cambiada por el barbero
-                                  {previousFormatted ? ` (antes: ${previousFormatted})` : ''}.
-                                </div>
-                              )}
+                      return (
+                        <div
+                          key={appt.id}
+                          style={{
+                            backgroundColor: wasCancelledByBarber ? '#2A1215' : '#1E1E1E',
+                            border: wasCancelledByBarber
+                              ? '1px solid #8B2635'
+                              : wasRescheduledByBarber
+                              ? '1px solid #B8A36E'
+                              : '1px solid #2A2A2A',
+                            padding: '20px',
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '16px',
+                          }}
+                        >
+                          <div>
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                gap: '10px',
+                                fontWeight: 700,
+                                fontSize: '16px',
+                                color: '#FFFFFF',
+                              }}
+                            >
+                              <span>
+                                {appt.services?.name || 'Servicio'} · {formattedTime}
+                              </span>
                               {wasCancelledByBarber && (
-                                <div style={{ fontSize: '13px', color: '#FFFFFF', marginTop: '6px' }}>
-                                  Lo sentimos, esta cita ha sido cancelada por el barbero. Puedes
-                                  reservar otro hueco arriba o escribirnos por WhatsApp.
-                                </div>
+                                <span
+                                  style={{
+                                    backgroundColor: '#8B2635',
+                                    color: '#FFFFFF',
+                                    fontSize: '11px',
+                                    padding: '3px 8px',
+                                    textTransform: 'uppercase',
+                                  }}
+                                >
+                                  Cancelada por la barbería
+                                </span>
+                              )}
+                              {wasRescheduledByBarber && (
+                                <span
+                                  style={{
+                                    backgroundColor: '#B8A36E',
+                                    color: '#FFFFFF',
+                                    fontSize: '11px',
+                                    padding: '3px 8px',
+                                    textTransform: 'uppercase',
+                                  }}
+                                >
+                                  Modificada por la barbería
+                                </span>
                               )}
                             </div>
-
-                            {wasCancelledByBarber ? (
-                              <a
-                                href={`https://wa.me/${BARBER_CONFIG.whatsappNumber}?text=${encodeURIComponent(
-                                  `Hola Sergio, he visto que se canceló mi cita del ${formattedDate} a las ${formattedTime}. ¿Qué otro hueco tienes libre?`
-                                )}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="btn-primary"
-                                style={{ padding: '12px 18px' }}
-                              >
-                                Hablar por WhatsApp
-                              </a>
-                            ) : (
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                                <a
-                                  href={calLink}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="btn-primary"
-                                  style={{ padding: '12px 16px' }}
-                                >
-                                  Google Calendar
-                                </a>
-                                <a
-                                  href={getAppleSingleIcsUrl(appt.id)}
-                                  className="btn-outline"
-                                  style={{ padding: '12px 16px' }}
-                                >
-                                  Apple Calendar
-                                </a>
-                                <button
-                                  type="button"
-                                  onClick={() => handleCancelOwnAppointment(appt.id)}
-                                  className="btn-outline"
-                                  style={{ padding: '12px 16px', borderColor: '#8B2635' }}
-                                >
-                                  Cancelar
-                                </button>
+                            <div style={{ fontSize: '14px', color: '#CCCCCC', marginTop: '6px' }}>
+                              {formattedDate.charAt(0).toUpperCase() + formattedDate.slice(1)} · Tel:{' '}
+                              {appt.client_phone}
+                            </div>
+                            {wasRescheduledByBarber && (
+                              <div style={{ fontSize: '13px', color: '#B8A36E', marginTop: '8px' }}>
+                                Tu cita ha sido cambiada por el barbero
+                                {previousFormatted ? ` (antes: ${previousFormatted})` : ''}.
+                              </div>
+                            )}
+                            {wasCancelledByBarber && (
+                              <div style={{ fontSize: '13px', color: '#FFFFFF', marginTop: '8px' }}>
+                                Lo sentimos, esta cita ha sido cancelada por el barbero. Puedes
+                                reservar otro hueco arriba o escribirnos por WhatsApp.
                               </div>
                             )}
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+
+                          {wasCancelledByBarber ? (
+                            <a
+                              href={`https://wa.me/${BARBER_CONFIG.whatsappNumber}?text=${encodeURIComponent(
+                                `Hola Sergio, he visto que se canceló mi cita del ${formattedDate} a las ${formattedTime}. ¿Qué otro hueco tienes libre?`
+                              )}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="btn-primary"
+                              style={{ padding: '12px 18px' }}
+                            >
+                              Hablar por WhatsApp
+                            </a>
+                          ) : (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                              <a
+                                href={calLink}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="btn-primary"
+                                style={{ padding: '12px 16px' }}
+                              >
+                                Google Calendar
+                              </a>
+                              <a
+                                href={getAppleSingleIcsUrl(appt.id)}
+                                className="btn-outline"
+                                style={{ padding: '12px 16px' }}
+                              >
+                                Apple Calendar
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelOwnAppointment(appt.id)}
+                                className="btn-outline"
+                                style={{ padding: '12px 16px', borderColor: '#8B2635' }}
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       </section>
 
-      {/* 6. BRAND INFO & DIRECT CONTACT FOOTER (#000000) */}
+      {/* 5. BRAND INFO & DIRECT CONTACT FOOTER (#000000) */}
       <footer id="contacto" className="section-black" style={{ borderTop: '1px solid #2A2A2A' }}>
         <div className="container-heritage">
           <div className="footer-stack">
