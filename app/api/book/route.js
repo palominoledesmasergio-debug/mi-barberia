@@ -7,6 +7,16 @@ const supabaseAdmin = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
 
+const DEFAULT_WEEKLY_SCHEDULE = {
+  '1': { enabled: false, start: '16:15', end: '20:00' },
+  '2': { enabled: false, start: '16:15', end: '20:00' },
+  '3': { enabled: false, start: '16:15', end: '20:00' },
+  '4': { enabled: false, start: '16:15', end: '20:00' },
+  '5': { enabled: true, start: '16:15', end: '20:00' },
+  '6': { enabled: true, start: '10:00', end: '13:45' },
+  '0': { enabled: false, start: '10:00', end: '13:45' },
+};
+
 function isAdminEmail(email) {
   if (!email) return false;
   const normalized = email.trim().toLowerCase();
@@ -36,6 +46,28 @@ function getCalendarClient() {
     scopes: ['https://www.googleapis.com/auth/calendar'],
   });
   return google.calendar({ version: 'v3', auth });
+}
+
+// Comprueba en Supabase si el día está abierto o fue cancelado por el barbero
+async function isDateOpenForBooking(dateStr) {
+  const probe = new Date(`${dateStr}T12:00:00Z`);
+  const dowKey = String(probe.getUTCDay());
+
+  const { data } = await supabaseAdmin
+    .from('barber_settings')
+    .select('weekly_schedule, date_overrides')
+    .eq('id', 'default')
+    .single();
+
+  const weekly = data?.weekly_schedule || DEFAULT_WEEKLY_SCHEDULE;
+  const overrides = Array.isArray(data?.date_overrides) ? data.date_overrides : [];
+
+  const exactOverride = overrides.find((item) => item && item.date === dateStr);
+  if (exactOverride) {
+    return exactOverride.enabled !== false;
+  }
+
+  return Boolean(weekly[dowKey]?.enabled);
 }
 
 // Consultar horas ocupadas O cargar datos del Panel de Barbero (?admin=true)
@@ -116,7 +148,7 @@ export async function GET(request) {
   }
 }
 
-// Crear nueva reserva con teléfono obligatorio
+// Crear nueva reserva con teléfono obligatorio y validación de día abierto
 export async function POST(request) {
   try {
     const authHeader = request.headers.get('authorization');
@@ -145,6 +177,14 @@ export async function POST(request) {
 
     if (!serviceId || !date || !time) {
       return NextResponse.json({ error: 'Faltan datos de servicio, día u hora.' }, { status: 400 });
+    }
+
+    const isOpen = await isDateOpenForBooking(date);
+    if (!isOpen) {
+      return NextResponse.json(
+        { error: 'Este día no está disponible para reservas (cerrado por la barbería).' },
+        { status: 400 }
+      );
     }
 
     const { data: service, error: serviceError } = await supabaseAdmin
@@ -366,7 +406,6 @@ export async function PATCH(request) {
       return NextResponse.json({ error: 'Falta appointmentId.' }, { status: 400 });
     }
 
-    // Acción 1: Reprogramar cita por el barbero a cualquier día/hora (ej. martes)
     if (action === 'reschedule') {
       if (!newDate || !newTime) {
         return NextResponse.json(
@@ -391,7 +430,6 @@ export async function PATCH(request) {
       const duration = appt.services?.duration_minutes || 45;
       const newEndDate = new Date(newStartDate.getTime() + duration * 60000);
 
-      // Comprobar que no haya otra cita confirmada exactamente a esa nueva hora
       const { data: conflict } = await supabaseAdmin
         .from('appointments')
         .select('id')
@@ -406,7 +444,6 @@ export async function PATCH(request) {
         );
       }
 
-      // Actualizar evento en Google Calendar
       let googleEventId = appt.google_event_id;
       try {
         const calendar = getCalendarClient();
@@ -471,7 +508,6 @@ export async function PATCH(request) {
       return NextResponse.json({ success: true, appointment: updated });
     }
 
-    // Acción 2: Marcar cancelación de cliente como vista
     await supabaseAdmin
       .from('appointments')
       .update({ admin_seen: true })
