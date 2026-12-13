@@ -58,15 +58,13 @@ export async function GET(request) {
 
       const nowIso = new Date().toISOString();
 
-      // Todas las próximas citas confirmadas
       const { data: upcoming } = await supabaseAdmin
         .from('appointments')
-        .select('*, services(name, price)')
+        .select('*, services(name, price, duration_minutes)')
         .eq('status', 'confirmed')
         .gte('start_time', nowIso)
         .order('start_time', { ascending: true });
 
-      // Citas canceladas por clientes que el barbero aún no ha visto
       const { data: clientCancelled } = await supabaseAdmin
         .from('appointments')
         .select('*, services(name, price)')
@@ -238,7 +236,7 @@ export async function POST(request) {
   }
 }
 
-// Cancelar cita (tanto por el cliente como por el barbero desde su panel)
+// Cancelar cita (por el cliente o por el barbero)
 export async function DELETE(request) {
   try {
     const authHeader = request.headers.get('authorization');
@@ -279,7 +277,6 @@ export async function DELETE(request) {
 
     const calendar = getCalendarClient();
 
-    // 1. Borrar el hueco del Google Calendar del barbero
     if (appt.google_event_id) {
       try {
         await calendar.events.delete({
@@ -291,7 +288,6 @@ export async function DELETE(request) {
       }
     }
 
-    // 2. Si cancela el CLIENTE, crear un aviso inmediato en tu Google Calendar para que te llegue notificación al móvil
     if (!cancelledByBarber) {
       try {
         const apptDateObj = new Date(appt.start_time);
@@ -314,7 +310,7 @@ export async function DELETE(request) {
           calendarId: process.env.GOOGLE_CALENDAR_ID,
           requestBody: {
             summary: `❌ CITA CANCELADA: ${appt.client_name} (${dayFormatted} ${timeFormatted})`,
-            description: `El cliente ${appt.client_name} (Tel: ${appt.client_phone || 'sin teléfono'}) ha cancelado su cita de ${appt.services?.name || 'Barbería'} prevista para el ${dayFormatted} a las ${timeFormatted}. El hueco vuelve a estar libre en la web.`,
+            description: `El cliente ${appt.client_name} (Tel: ${appt.client_phone || 'sin teléfono'}) ha cancelado su cita de ${appt.services?.name || 'Barbería'} prevista para el ${dayFormatted} a las ${timeFormatted}.`,
             start: {
               dateTime: alertStart.toISOString(),
               timeZone: 'Europe/Madrid',
@@ -334,7 +330,6 @@ export async function DELETE(request) {
       }
     }
 
-    // 3. Guardar en Supabase quién canceló
     await supabaseAdmin
       .from('appointments')
       .update({
@@ -350,7 +345,7 @@ export async function DELETE(request) {
   }
 }
 
-// Marcar aviso de cancelación como visto por el barbero
+// Reprogramar cita por el barbero (cualquier día y hora) O marcar cancelación como vista
 export async function PATCH(request) {
   try {
     const authHeader = request.headers.get('authorization');
@@ -364,11 +359,119 @@ export async function PATCH(request) {
       return NextResponse.json({ error: 'Acceso denegado.' }, { status: 403 });
     }
 
-    const { appointmentId } = await request.json();
+    const body = await request.json();
+    const { appointmentId, action, newDate, newTime } = body;
+
     if (!appointmentId) {
       return NextResponse.json({ error: 'Falta appointmentId.' }, { status: 400 });
     }
 
+    // Acción 1: Reprogramar cita por el barbero a cualquier día/hora (ej. martes)
+    if (action === 'reschedule') {
+      if (!newDate || !newTime) {
+        return NextResponse.json(
+          { error: 'Selecciona la nueva fecha y hora.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: appt, error: fetchErr } = await supabaseAdmin
+        .from('appointments')
+        .select('*, services(name, price, duration_minutes)')
+        .eq('id', appointmentId)
+        .single();
+
+      if (fetchErr || !appt) {
+        return NextResponse.json({ error: 'Cita no encontrada.' }, { status: 404 });
+      }
+
+      const offset = getMadridOffset(newDate);
+      const startIso = `${newDate}T${newTime}:00${offset}`;
+      const newStartDate = new Date(startIso);
+      const duration = appt.services?.duration_minutes || 45;
+      const newEndDate = new Date(newStartDate.getTime() + duration * 60000);
+
+      // Comprobar que no haya otra cita confirmada exactamente a esa nueva hora
+      const { data: conflict } = await supabaseAdmin
+        .from('appointments')
+        .select('id')
+        .eq('status', 'confirmed')
+        .eq('start_time', newStartDate.toISOString())
+        .neq('id', appointmentId);
+
+      if (conflict && conflict.length > 0) {
+        return NextResponse.json(
+          { error: 'Ya tienes otra cita confirmada exactamente a esa hora.' },
+          { status: 409 }
+        );
+      }
+
+      // Actualizar evento en Google Calendar
+      let googleEventId = appt.google_event_id;
+      try {
+        const calendar = getCalendarClient();
+        if (googleEventId) {
+          await calendar.events.patch({
+            calendarId: process.env.GOOGLE_CALENDAR_ID,
+            eventId: googleEventId,
+            requestBody: {
+              summary: `${appt.services?.name || 'Barbería'} - ${appt.client_name} (${appt.client_phone || ''})`,
+              start: {
+                dateTime: newStartDate.toISOString(),
+                timeZone: 'Europe/Madrid',
+              },
+              end: {
+                dateTime: newEndDate.toISOString(),
+                timeZone: 'Europe/Madrid',
+              },
+            },
+          });
+        } else {
+          const created = await calendar.events.insert({
+            calendarId: process.env.GOOGLE_CALENDAR_ID,
+            requestBody: {
+              summary: `${appt.services?.name || 'Barbería'} - ${appt.client_name} (${appt.client_phone || ''})`,
+              start: {
+                dateTime: newStartDate.toISOString(),
+                timeZone: 'Europe/Madrid',
+              },
+              end: {
+                dateTime: newEndDate.toISOString(),
+                timeZone: 'Europe/Madrid',
+              },
+            },
+          });
+          googleEventId = created.data.id || null;
+        }
+      } catch (calErr) {
+        console.error('Error actualizando Google Calendar:', calErr);
+      }
+
+      const { data: updated, error: updateErr } = await supabaseAdmin
+        .from('appointments')
+        .update({
+          previous_start_time: appt.start_time,
+          start_time: newStartDate.toISOString(),
+          end_time: newEndDate.toISOString(),
+          google_event_id: googleEventId,
+          rescheduled_by_barber: true,
+          reminder_sent: false,
+        })
+        .eq('id', appointmentId)
+        .select('*, services(name, price, duration_minutes)')
+        .single();
+
+      if (updateErr) {
+        return NextResponse.json(
+          { error: 'No se pudo actualizar la cita en la base de datos.' },
+          { status: 500 }
+        );
+      }
+
+      return NextResponse.json({ success: true, appointment: updated });
+    }
+
+    // Acción 2: Marcar cancelación de cliente como vista
     await supabaseAdmin
       .from('appointments')
       .update({ admin_seen: true })
@@ -376,6 +479,6 @@ export async function PATCH(request) {
 
     return NextResponse.json({ success: true });
   } catch {
-    return NextResponse.json({ error: 'Error al actualizar el aviso.' }, { status: 500 });
+    return NextResponse.json({ error: 'Error al actualizar la cita.' }, { status: 500 });
   }
 }
