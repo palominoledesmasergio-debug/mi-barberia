@@ -2,14 +2,14 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
 const ADMIN_EMAILS = [
-  'sergioo.barber@gmail.com',
+  'palominoledesmasergio@gmail.com',
   ...(process.env.ADMIN_EMAIL ? [process.env.ADMIN_EMAIL] : []),
 ].map((e) => e.toLowerCase());
 
 const BARBER_INFO = {
   brandName: 'SERGIO BARBER',
   address: 'Alcalá la Real, Jaén (23680)',
-  whatsappNumber: '34600000000', // Pon tu teléfono con 34 delante, sin espacios ni +
+  whatsappNumber: '34644720925', // Pon tu teléfono con 34 delante, sin espacios ni +
 };
 
 function getSupabaseClients(authHeader) {
@@ -24,7 +24,7 @@ function getSupabaseClients(authHeader) {
   });
 
   const dbClient = serviceKey ? createClient(url, serviceKey) : authClient;
-  return { authClient, dbClient };
+  return { authClient, dbClient, hasServiceKey: Boolean(serviceKey) };
 }
 
 function madridLocalToUtcIso(dateStr, timeStr) {
@@ -266,7 +266,7 @@ export async function GET(req) {
 
 export async function POST(req) {
   const authHeader = req.headers.get('authorization');
-  const { authClient, dbClient } = getSupabaseClients(authHeader);
+  const { authClient, dbClient, hasServiceKey } = getSupabaseClients(authHeader);
 
   const {
     data: { user },
@@ -311,7 +311,6 @@ export async function POST(req) {
     new Date(startTimeIso).getTime() + durationMins * 60000
   ).toISOString();
 
-  // Comprobar que el hueco sigue libre
   const { data: existing } = await dbClient
     .from('appointments')
     .select('id')
@@ -330,26 +329,52 @@ export async function POST(req) {
     user.user_metadata?.name ||
     (user.email ? user.email.split('@')[0] : 'Cliente');
 
-  const { data: inserted, error: insertError } = await dbClient
+  const newRow = {
+    user_id: user.id,
+    service_id: serviceId,
+    client_name: clientName,
+    client_phone: String(clientPhone).trim(),
+    start_time: startTimeIso,
+    end_time: endTimeIso,
+    status: 'confirmed',
+  };
+
+  let { data: inserted, error: insertError } = await dbClient
     .from('appointments')
-    .insert({
-      user_id: user.id,
-      service_id: serviceId,
-      client_name: clientName,
-      client_phone: String(clientPhone).trim(),
-      start_time: startTimeIso,
-      end_time: endTimeIso,
-      status: 'confirmed',
-    })
-    .select('*, services(name, price, duration_minutes)')
+    .insert(newRow)
+    .select('*')
     .single();
 
-  if (insertError) {
+  if (insertError && hasServiceKey) {
+    const retry = await authClient
+      .from('appointments')
+      .insert(newRow)
+      .select('*')
+      .single();
+    inserted = retry.data;
+    insertError = retry.error;
+  }
+
+  if (insertError || !inserted) {
+    console.error('Supabase insertError:', insertError);
     return NextResponse.json(
-      { error: 'No se pudo guardar la reserva en la base de datos.' },
+      {
+        error: `No se pudo guardar la reserva: ${
+          insertError?.message || 'error desconocido en Supabase'
+        }`,
+      },
       { status: 500 }
     );
   }
+
+  const appointmentWithService = {
+    ...inserted,
+    services: {
+      name: service.name,
+      price: service.price,
+      duration_minutes: service.duration_minutes,
+    },
+  };
 
   const originUrl = new URL(req.url).origin;
   const emailSent = await sendConfirmationEmail({
@@ -363,7 +388,10 @@ export async function POST(req) {
     originUrl,
   });
 
-  return NextResponse.json({ appointment: inserted, emailSent }, { status: 201 });
+  return NextResponse.json(
+    { appointment: appointmentWithService, emailSent },
+    { status: 201 }
+  );
 }
 
 export async function PATCH(req) {
@@ -465,5 +493,3 @@ export async function DELETE(req) {
 
   return NextResponse.json({ ok: true });
 }
-
-
