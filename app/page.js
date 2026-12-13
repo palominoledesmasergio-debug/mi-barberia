@@ -11,9 +11,9 @@ const BARBER_CONFIG = {
   city: 'Alcalá la Real, Jaén',
   address: 'Alcalá la Real, Jaén (23680)',
   email: 'sergiobarber1207@gmail.com',
-  // Pon aquí el correo Gmail con el que entras tú para ver el Panel de Recordatorios:
+  // Pon aquí tu correo Gmail con el que inicias sesión para ver tu Panel de Barbero:
   adminEmails: ['sergiobarber1207@gmail.com'],
-  phoneDisplay: '+34 644 729 025', // Cambia por tu teléfono real
+  phoneDisplay: '+34 644 720 925', // Cambia por tu teléfono real
   whatsappNumber: '34644720925',   // Tu teléfono con 34 delante, sin espacios ni +
   instagramHandle: 'sergioo_baarber',
   instagramUrl: 'https://instagram.com/sergioo_baarber',
@@ -94,7 +94,6 @@ function getUpcomingOpenDays() {
   return days;
 }
 
-// Genera el enlace directo para guardar el evento en el Google Calendar del cliente
 function buildGoogleCalendarUrl({ serviceName, startTime, endTime }) {
   const formatUtc = (iso) =>
     new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -108,7 +107,7 @@ function buildGoogleCalendarUrl({ serviceName, startTime, endTime }) {
     action: 'TEMPLATE',
     text: `Cita en ${BARBER_CONFIG.brandName} · ${serviceName}`,
     dates: `${startStr}/${endStr}`,
-    details: `Reserva confirmada en ${BARBER_CONFIG.brandName}. Si necesitas modificar o cancelar tu cita, entra en la web o escríbenos por WhatsApp.`,
+    details: `Reserva confirmada en ${BARBER_CONFIG.brandName}. Si necesitas cancelar tu cita, entra en la web o escríbenos por WhatsApp.`,
     location: BARBER_CONFIG.address,
   });
 
@@ -118,6 +117,19 @@ function buildGoogleCalendarUrl({ serviceName, startTime, endTime }) {
 function formatWaPhone(raw) {
   const digits = (raw || '').replace(/\D/g, '');
   return digits.length === 9 ? `34${digits}` : digits;
+}
+
+function isTomorrowMadrid(isoString) {
+  const nowMadrid = new Date(
+    new Date().toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
+  );
+  nowMadrid.setDate(nowMadrid.getDate() + 1);
+  const tomorrowKey = nowMadrid.toDateString();
+
+  const apptMadrid = new Date(
+    new Date(isoString).toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
+  );
+  return apptMadrid.toDateString() === tomorrowKey;
 }
 
 function SmartPhoto({ src, fallback, alt, className, style }) {
@@ -145,23 +157,32 @@ export default function BarberShopPage() {
   const [bookedSlots, setBookedSlots] = useState([]);
   const [selectedTime, setSelectedTime] = useState('');
   const [clientPhone, setClientPhone] = useState('');
-  const [pendingAppointments, setPendingAppointments] = useState([]);
-  const [tomorrowReminders, setTomorrowReminders] = useState([]);
+  const [userAppointments, setUserAppointments] = useState([]);
+
+  // Estados exclusivos del Panel de Barbero
+  const [serverVerifiedAdmin, setServerVerifiedAdmin] = useState(false);
+  const [adminUpcoming, setAdminUpcoming] = useState([]);
+  const [adminClientCancelled, setAdminClientCancelled] = useState([]);
+  const [barberCancelledToNotify, setBarberCancelledToNotify] = useState([]);
+
   const [loadingBooking, setLoadingBooking] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', text: '', calendarUrl: '' });
 
-  const isAdmin = Boolean(
-    session?.user?.email &&
-      BARBER_CONFIG.adminEmails
-        .map((e) => e.toLowerCase())
-        .includes(session.user.email.toLowerCase())
-  );
+  const isAdmin =
+    serverVerifiedAdmin ||
+    Boolean(
+      session?.user?.email &&
+        BARBER_CONFIG.adminEmails
+          .map((e) => e.toLowerCase())
+          .includes(session.user.email.toLowerCase())
+    );
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
       if (data.session) {
         loadUserAppointments(data.session.user.id);
+        loadAdminDashboard(data.session.access_token);
       }
     });
 
@@ -169,9 +190,12 @@ export default function BarberShopPage() {
       setSession(newSession);
       if (newSession) {
         loadUserAppointments(newSession.user.id);
+        loadAdminDashboard(newSession.access_token);
       } else {
-        setPendingAppointments([]);
-        setTomorrowReminders([]);
+        setUserAppointments([]);
+        setServerVerifiedAdmin(false);
+        setAdminUpcoming([]);
+        setAdminClientCancelled([]);
       }
     });
 
@@ -191,46 +215,61 @@ export default function BarberShopPage() {
   }, []);
 
   useEffect(() => {
-    if (isAdmin) {
-      loadTomorrowReminders();
-    }
-  }, [isAdmin]);
-
-  useEffect(() => {
     if (!selectedDay) return;
     setSelectedTime('');
-    fetch(`/api/book?date=${selectedDay.isoDate}`)
+    refreshBookedSlots(selectedDay.isoDate);
+  }, [selectedDay]);
+
+  function refreshBookedSlots(dateIso) {
+    fetch(`/api/book?date=${dateIso}`)
       .then((res) => res.json())
       .then((data) => {
         setBookedSlots(data.bookedSlots || []);
       })
       .catch(() => setBookedSlots([]));
-  }, [selectedDay]);
+  }
 
   async function loadUserAppointments(userId) {
     const nowIso = new Date().toISOString();
+    // Cargamos las citas confirmadas futuras Y las canceladas por la barbería para que el cliente se entere
     const { data } = await supabase
       .from('appointments')
       .select('*, services(name, price)')
       .eq('user_id', userId)
-      .eq('status', 'confirmed')
       .gte('start_time', nowIso)
       .order('start_time', { ascending: true });
 
-    setPendingAppointments(data || []);
+    const visibleList = (data || []).filter(
+      (item) =>
+        item.status === 'confirmed' ||
+        (item.status === 'cancelled' && item.cancelled_by === 'barber')
+    );
+    setUserAppointments(visibleList);
   }
 
-  async function loadTomorrowReminders() {
+  async function loadAdminDashboard(accessToken) {
+    if (!accessToken) return;
     try {
-      const res = await fetch('/api/reminders');
-      const data = await res.json();
-      setTomorrowReminders(data.appointments || []);
+      const res = await fetch('/api/book?admin=true', {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.isAdmin) {
+          setServerVerifiedAdmin(true);
+          setAdminUpcoming(data.upcoming || []);
+          setAdminClientCancelled(data.clientCancelled || []);
+        }
+      }
     } catch {
-      setTomorrowReminders([]);
+      // No es admin
     }
   }
 
-  async function handleSendWhatsAppReminder(appt) {
+  // Botón del barbero para recordar la cita por WhatsApp
+  async function handleBarberRemindClient(appt) {
     const dateObj = new Date(appt.start_time);
     const dayText = dateObj.toLocaleDateString('es-ES', {
       timeZone: 'Europe/Madrid',
@@ -244,7 +283,11 @@ export default function BarberShopPage() {
       minute: '2-digit',
     });
 
-    const msg = `Hola ${appt.client_name}, te recuerdo tu cita de mañana (${dayText}) a las ${timeText} en ${BARBER_CONFIG.brandName} (${appt.services?.name || 'Barbería'}). ¡Nos vemos mañana!`;
+    const whenPhrase = isTomorrowMadrid(appt.start_time)
+      ? `mañana (${dayText})`
+      : `el próximo ${dayText}`;
+
+    const msg = `Hola ${appt.client_name}, te recuerdo tu cita ${whenPhrase} a las ${timeText} en ${BARBER_CONFIG.brandName} (${appt.services?.name || 'Barbería'}). ¡Nos vemos!`;
     const waUrl = `https://wa.me/${formatWaPhone(appt.client_phone)}?text=${encodeURIComponent(msg)}`;
     window.open(waUrl, '_blank', 'noopener,noreferrer');
 
@@ -253,7 +296,76 @@ export default function BarberShopPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ appointmentId: appt.id }),
     });
-    loadTomorrowReminders();
+
+    if (session) {
+      loadAdminDashboard(session.access_token);
+    }
+  }
+
+  // Botón del barbero para cancelar la cita de un cliente y ofrecer aviso inmediato por WhatsApp
+  async function handleBarberCancelClient(appt) {
+    if (!session) return;
+    const confirmed = window.confirm(
+      `¿Seguro que quieres cancelar la cita de ${appt.client_name}? El hueco quedará libre en la web.`
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch(`/api/book?id=${appt.id}&by=barber`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
+      });
+      if (res.ok) {
+        setBarberCancelledToNotify((prev) => [appt, ...prev]);
+        loadAdminDashboard(session.access_token);
+        loadUserAppointments(session.user.id);
+        if (selectedDay) refreshBookedSlots(selectedDay.isoDate);
+      }
+    } catch {
+      // Silencio
+    }
+  }
+
+  // Abrir WhatsApp para avisar al cliente de que el barbero ha cancelado su cita
+  function handleNotifyClientOfBarberCancellation(appt) {
+    const dateObj = new Date(appt.start_time);
+    const dayText = dateObj.toLocaleDateString('es-ES', {
+      timeZone: 'Europe/Madrid',
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    });
+    const timeText = dateObj.toLocaleTimeString('es-ES', {
+      timeZone: 'Europe/Madrid',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const msg = `Hola ${appt.client_name}, perdona las molestias pero por un imprevisto tengo que cancelar tu cita del ${dayText} a las ${timeText} en ${BARBER_CONFIG.brandName}. Escríbeme por aquí y te busco otro hueco.`;
+    const waUrl = `https://wa.me/${formatWaPhone(appt.client_phone)}?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  // Marcar como vista una cancelación hecha por un cliente
+  async function handleDismissClientCancellation(appointmentId) {
+    if (!session) return;
+    try {
+      const res = await fetch('/api/book', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ appointmentId }),
+      });
+      if (res.ok) {
+        setAdminClientCancelled((prev) => prev.filter((item) => item.id !== appointmentId));
+      }
+    } catch {
+      // Silencio
+    }
   }
 
   async function handleGoogleLogin() {
@@ -268,8 +380,10 @@ export default function BarberShopPage() {
   async function handleLogout() {
     await supabase.auth.signOut();
     setSession(null);
-    setPendingAppointments([]);
-    setTomorrowReminders([]);
+    setUserAppointments([]);
+    setServerVerifiedAdmin(false);
+    setAdminUpcoming([]);
+    setAdminClientCancelled([]);
   }
 
   const digitsCount = clientPhone.replace(/\D/g, '').length;
@@ -337,7 +451,7 @@ export default function BarberShopPage() {
         setBookedSlots((prev) => [...prev, selectedTime]);
         setSelectedTime('');
         loadUserAppointments(session.user.id);
-        if (isAdmin) loadTomorrowReminders();
+        loadAdminDashboard(session.access_token);
       }
     } catch {
       setFeedback({ type: 'error', text: 'Error de conexión al reservar.', calendarUrl: '' });
@@ -346,7 +460,7 @@ export default function BarberShopPage() {
     }
   }
 
-  async function handleCancelAppointment(id) {
+  async function handleCancelOwnAppointment(id) {
     if (!session) return;
     try {
       const res = await fetch(`/api/book?id=${id}`, {
@@ -357,10 +471,8 @@ export default function BarberShopPage() {
       });
       if (res.ok) {
         loadUserAppointments(session.user.id);
-        if (isAdmin) loadTomorrowReminders();
-        fetch(`/api/book?date=${selectedDay.isoDate}`)
-          .then((r) => r.json())
-          .then((d) => setBookedSlots(d.bookedSlots || []));
+        loadAdminDashboard(session.access_token);
+        if (selectedDay) refreshBookedSlots(selectedDay.isoDate);
       }
     } catch {
       // Silencio
@@ -384,7 +496,7 @@ export default function BarberShopPage() {
               Galería
             </a>
             <a href="#reservar" className="nav-link">
-              Reservar Cita
+              {isAdmin ? 'Panel Barbero' : 'Reservar Cita'}
             </a>
             <a href="#contacto" className="nav-link">
               Ubicación
@@ -393,7 +505,7 @@ export default function BarberShopPage() {
 
           <div className="nav-cta-desktop">
             <a href="#reservar" className="btn-primary" style={{ padding: '12px 24px' }}>
-              Pedir Cita
+              {isAdmin ? 'Gestionar Citas' : 'Pedir Cita'}
             </a>
           </div>
 
@@ -430,13 +542,13 @@ export default function BarberShopPage() {
               Galería
             </a>
             <a href="#reservar" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
-              Reservar Cita
+              {isAdmin ? 'Panel Barbero' : 'Reservar Cita'}
             </a>
             <a href="#contacto" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
               Ubicación
             </a>
             <a href="#reservar" className="btn-primary" onClick={() => setMobileMenuOpen(false)}>
-              Pedir Cita
+              {isAdmin ? 'Gestionar Citas' : 'Pedir Cita'}
             </a>
           </div>
         )}
@@ -615,7 +727,7 @@ export default function BarberShopPage() {
         </div>
       </section>
 
-      {/* 5. SISTEMA DE RESERVAS INTERACTIVO (#141414) */}
+      {/* 5. SISTEMA DE RESERVAS Y PANEL DE BARBERO (#141414) */}
       <section
         id="reservar"
         className="section-charcoal"
@@ -623,7 +735,9 @@ export default function BarberShopPage() {
       >
         <div className="container-heritage">
           <div className="section-header-center">
-            <h2 className="section-h2">Reserva tu cita online</h2>
+            <h2 className="section-h2">
+              {isAdmin ? 'Panel de Gestión & Reservas' : 'Reserva tu cita online'}
+            </h2>
             <p className="section-subtitle">
               Viernes de 16:15 a 20:00 · Sábados de 10:00 a 13:45. Elige tu servicio,
               indica tu número de teléfono y guarda la cita en tu Google Calendar.
@@ -667,68 +781,308 @@ export default function BarberShopPage() {
                   <div>
                     <span style={{ color: '#8E8E8E', fontSize: '13px' }}>Conectado como </span>
                     <strong style={{ color: '#FFFFFF' }}>{session.user.email}</strong>
+                    {isAdmin && (
+                      <span
+                        style={{
+                          marginLeft: '10px',
+                          backgroundColor: '#B8A36E',
+                          color: '#FFFFFF',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '3px 8px',
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.08em',
+                        }}
+                      >
+                        Barbero
+                      </span>
+                    )}
                   </div>
                   <button type="button" onClick={handleLogout} className="btn-outline">
                     Cerrar Sesión
                   </button>
                 </div>
 
-                {/* PANEL DE BARBERO: RECORDATORIOS POR WHATSAPP PARA MAÑANA */}
+                {/* =========================================================
+                    PANEL EXCLUSIVO DEL BARBERO (LISTA DE CLIENTES + RECORDAR + CANCELAR)
+                   ========================================================= */}
                 {isAdmin && (
                   <div
                     style={{
                       backgroundColor: '#141414',
                       border: '1px solid #B8A36E',
-                      padding: '20px',
-                      marginBottom: '28px',
+                      padding: '24px',
+                      marginBottom: '36px',
                     }}
                   >
-                    <span className="booking-step-label" style={{ marginBottom: '8px' }}>
-                      Panel de Barbero · Recordatorios de WhatsApp para mañana
+                    {/* 1. AVISOS DE CLIENTES QUE HAN CANCELADO SU CITA */}
+                    {adminClientCancelled.length > 0 && (
+                      <div
+                        style={{
+                          backgroundColor: '#2A1215',
+                          border: '1px solid #8B2635',
+                          padding: '18px',
+                          marginBottom: '24px',
+                        }}
+                      >
+                        <span
+                          className="booking-step-label"
+                          style={{ color: '#FFFFFF', marginBottom: '12px' }}
+                        >
+                          Aviso: Clientes que han cancelado su cita ({adminClientCancelled.length})
+                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          {adminClientCancelled.map((appt) => {
+                            const dObj = new Date(appt.start_time);
+                            const dStr = dObj.toLocaleDateString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              weekday: 'short',
+                              day: 'numeric',
+                              month: 'short',
+                            });
+                            const tStr = dObj.toLocaleTimeString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            });
+                            const waMsg = `Hola ${appt.client_name}, he visto que has cancelado tu cita del ${dStr} a las ${tStr} en ${BARBER_CONFIG.brandName}. Si quieres reubicarla otro día, dime por aquí.`;
+                            return (
+                              <div
+                                key={appt.id}
+                                style={{
+                                  backgroundColor: '#141414',
+                                  border: '1px solid #8B2635',
+                                  padding: '14px 16px',
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: '12px',
+                                }}
+                              >
+                                <div>
+                                  <strong style={{ color: '#FFFFFF' }}>
+                                    {appt.client_name} · {dStr} a las {tStr}
+                                  </strong>
+                                  <div style={{ fontSize: '13px', color: '#CCCCCC' }}>
+                                    {appt.services?.name} · Tel: {appt.client_phone}
+                                  </div>
+                                </div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                                  <a
+                                    href={`https://wa.me/${formatWaPhone(
+                                      appt.client_phone
+                                    )}?text=${encodeURIComponent(waMsg)}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="btn-primary"
+                                    style={{ padding: '10px 14px' }}
+                                  >
+                                    Escribir WhatsApp
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDismissClientCancellation(appt.id)}
+                                    className="btn-outline"
+                                    style={{ padding: '10px 14px' }}
+                                  >
+                                    Entendido
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 2. AVISO PENDIENTE TRAS CANCELAR TÚ A UN CLIENTE */}
+                    {barberCancelledToNotify.length > 0 && (
+                      <div
+                        style={{
+                          backgroundColor: '#1E1E1E',
+                          border: '1px solid #B8A36E',
+                          padding: '18px',
+                          marginBottom: '24px',
+                        }}
+                      >
+                        <span className="booking-step-label" style={{ marginBottom: '10px' }}>
+                          Cita cancelada · Avisa al cliente por WhatsApp para que se entere
+                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {barberCancelledToNotify.map((appt) => {
+                            const dObj = new Date(appt.start_time);
+                            const dStr = dObj.toLocaleDateString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              weekday: 'short',
+                              day: 'numeric',
+                              month: 'short',
+                            });
+                            const tStr = dObj.toLocaleTimeString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            });
+                            return (
+                              <div
+                                key={appt.id}
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                }}
+                              >
+                                <span style={{ color: '#FFFFFF', fontSize: '14px' }}>
+                                  <strong>{appt.client_name}</strong> ({dStr} · {tStr}) · Tel:{' '}
+                                  {appt.client_phone}
+                                </span>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNotifyClientOfBarberCancellation(appt)}
+                                    className="btn-primary"
+                                    style={{ padding: '10px 16px' }}
+                                  >
+                                    Avisar por WhatsApp
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setBarberCancelledToNotify((prev) =>
+                                        prev.filter((item) => item.id !== appt.id)
+                                      )
+                                    }
+                                    className="btn-outline"
+                                    style={{ padding: '10px 14px' }}
+                                  >
+                                    Cerrar
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3. LISTA COMPLETA DE CLIENTES RESERVADOS */}
+                    <span className="booking-step-label" style={{ marginBottom: '14px' }}>
+                      Agenda de Clientes Reservados ({adminUpcoming.length})
                     </span>
-                    {tomorrowReminders.length === 0 ? (
+
+                    {adminUpcoming.length === 0 ? (
                       <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
-                        No hay citas programadas para mañana.
+                        Aún no hay citas futuras reservadas.
                       </p>
                     ) : (
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
-                        {tomorrowReminders.map((appt) => {
-                          const timeStr = new Date(appt.start_time).toLocaleTimeString('es-ES', {
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                        {adminUpcoming.map((appt) => {
+                          const dateObj = new Date(appt.start_time);
+                          const dayLabel = dateObj.toLocaleDateString('es-ES', {
+                            timeZone: 'Europe/Madrid',
+                            weekday: 'long',
+                            day: 'numeric',
+                            month: 'short',
+                          });
+                          const timeLabel = dateObj.toLocaleTimeString('es-ES', {
                             timeZone: 'Europe/Madrid',
                             hour: '2-digit',
                             minute: '2-digit',
                           });
+                          const tomorrowBadge = isTomorrowMadrid(appt.start_time);
+
                           return (
                             <div
                               key={appt.id}
                               style={{
                                 backgroundColor: '#1E1E1E',
-                                border: '1px solid #2A2A2A',
-                                padding: '12px 16px',
+                                border: tomorrowBadge
+                                  ? '1px solid #B8A36E'
+                                  : '1px solid #2A2A2A',
+                                padding: '16px',
                                 display: 'flex',
                                 flexWrap: 'wrap',
                                 justifyContent: 'space-between',
                                 alignItems: 'center',
-                                gap: '10px',
+                                gap: '14px',
                               }}
                             >
                               <div>
-                                <strong style={{ color: '#FFFFFF' }}>
-                                  {timeStr} · {appt.client_name}
-                                </strong>
-                                <div style={{ fontSize: '13px', color: '#CCCCCC' }}>
-                                  {appt.services?.name} · Tel: {appt.client_phone}{' '}
-                                  {appt.reminder_sent ? '· (Aviso enviado)' : ''}
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    marginBottom: '4px',
+                                  }}
+                                >
+                                  <strong style={{ color: '#FFFFFF', fontSize: '16px' }}>
+                                    {dayLabel.charAt(0).toUpperCase() + dayLabel.slice(1)} ·{' '}
+                                    {timeLabel}
+                                  </strong>
+                                  {tomorrowBadge && (
+                                    <span
+                                      style={{
+                                        backgroundColor: '#B8A36E',
+                                        color: '#FFFFFF',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        textTransform: 'uppercase',
+                                      }}
+                                    >
+                                      Mañana
+                                    </span>
+                                  )}
+                                  {appt.reminder_sent && (
+                                    <span
+                                      style={{
+                                        border: '1px solid #B8A36E',
+                                        color: '#B8A36E',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        textTransform: 'uppercase',
+                                      }}
+                                    >
+                                      Recordado
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ color: '#CCCCCC', fontSize: '14px' }}>
+                                  <strong>{appt.client_name}</strong> ·{' '}
+                                  {appt.services?.name || 'Servicio'} · Tel:{' '}
+                                  <span style={{ color: '#B8A36E', fontWeight: 700 }}>
+                                    {appt.client_phone}
+                                  </span>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleSendWhatsAppReminder(appt)}
-                                className="btn-primary"
-                                style={{ padding: '12px 18px' }}
-                              >
-                                {appt.reminder_sent ? 'Reenviar WhatsApp' : 'Enviar WhatsApp'}
-                              </button>
+
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleBarberRemindClient(appt)}
+                                  className="btn-primary"
+                                  style={{ padding: '12px 16px' }}
+                                >
+                                  {appt.reminder_sent ? 'Volver a Recordar' : 'Recordar por WhatsApp'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleBarberCancelClient(appt)}
+                                  className="btn-outline"
+                                  style={{
+                                    padding: '12px 16px',
+                                    borderColor: '#8B2635',
+                                    color: '#FFFFFF',
+                                  }}
+                                >
+                                  Cancelar Cita
+                                </button>
+                              </div>
                             </div>
                           );
                         })}
@@ -769,7 +1123,6 @@ export default function BarberShopPage() {
                 )}
 
                 <form onSubmit={handleConfirmBooking}>
-                  {/* PASO 1: SERVICIO */}
                   <span className="booking-step-label">1. Elige tu servicio</span>
                   <div className="option-grid-2">
                     {services.map((srv) => {
@@ -799,7 +1152,6 @@ export default function BarberShopPage() {
                     })}
                   </div>
 
-                  {/* PASO 2: DÍA */}
                   <span className="booking-step-label">2. Elige día (Viernes o Sábado)</span>
                   <div className="option-grid-4">
                     {openDays.map((day) => {
@@ -826,7 +1178,6 @@ export default function BarberShopPage() {
                     })}
                   </div>
 
-                  {/* PASO 3: HORA */}
                   <span className="booking-step-label">3. Elige hora libre</span>
                   <div className="option-grid-5">
                     {selectedDay?.slots.map((slot) => {
@@ -846,7 +1197,6 @@ export default function BarberShopPage() {
                     })}
                   </div>
 
-                  {/* PASO 4: TELÉFONO OBLIGATORIO */}
                   <div style={{ marginBottom: '28px' }}>
                     <label htmlFor="clientPhone" className="booking-step-label">
                       4. Tu número de teléfono (Obligatorio para aviso por WhatsApp) *
@@ -867,7 +1217,6 @@ export default function BarberShopPage() {
                     )}
                   </div>
 
-                  {/* BOTÓN CONFIRMAR */}
                   <button
                     type="submit"
                     disabled={loadingBooking || !selectedTime || !isPhoneValid}
@@ -884,7 +1233,7 @@ export default function BarberShopPage() {
                   </button>
                 </form>
 
-                {/* MIS CITAS PENDIENTES */}
+                {/* MIS CITAS PENDIENTES (Y AVISO SI LA BARBERÍA CANCELÓ ALGUNA) */}
                 <div
                   style={{
                     marginTop: '40px',
@@ -892,14 +1241,14 @@ export default function BarberShopPage() {
                     borderTop: '1px solid #2A2A2A',
                   }}
                 >
-                  <span className="booking-step-label">Mis citas pendientes</span>
-                  {pendingAppointments.length === 0 ? (
+                  <span className="booking-step-label">Mis citas</span>
+                  {userAppointments.length === 0 ? (
                     <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
                       No tienes ninguna cita pendiente ahora mismo.
                     </p>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                      {pendingAppointments.map((appt) => {
+                      {userAppointments.map((appt) => {
                         const dateObj = new Date(appt.start_time);
                         const formattedDate = dateObj.toLocaleDateString('es-ES', {
                           timeZone: 'Europe/Madrid',
@@ -912,17 +1261,22 @@ export default function BarberShopPage() {
                           hour: '2-digit',
                           minute: '2-digit',
                         });
+                        const wasCancelledByBarber =
+                          appt.status === 'cancelled' && appt.cancelled_by === 'barber';
                         const calLink = buildGoogleCalendarUrl({
                           serviceName: appt.services?.name || 'Barbería',
                           startTime: appt.start_time,
                           endTime: appt.end_time,
                         });
+
                         return (
                           <div
                             key={appt.id}
                             style={{
-                              backgroundColor: '#1E1E1E',
-                              border: '1px solid #2A2A2A',
+                              backgroundColor: wasCancelledByBarber ? '#2A1215' : '#1E1E1E',
+                              border: wasCancelledByBarber
+                                ? '1px solid #8B2635'
+                                : '1px solid #2A2A2A',
                               padding: '16px 20px',
                               display: 'flex',
                               flexWrap: 'wrap',
@@ -934,29 +1288,64 @@ export default function BarberShopPage() {
                             <div>
                               <div style={{ fontWeight: 700, color: '#FFFFFF' }}>
                                 {appt.services?.name || 'Servicio'} · {formattedTime}
+                                {wasCancelledByBarber && (
+                                  <span
+                                    style={{
+                                      marginLeft: '10px',
+                                      backgroundColor: '#8B2635',
+                                      color: '#FFFFFF',
+                                      fontSize: '11px',
+                                      padding: '2px 8px',
+                                      textTransform: 'uppercase',
+                                    }}
+                                  >
+                                    Cancelada por la barbería
+                                  </span>
+                                )}
                               </div>
                               <div style={{ fontSize: '13px', color: '#CCCCCC' }}>
                                 {formattedDate} · Tel: {appt.client_phone}
                               </div>
+                              {wasCancelledByBarber && (
+                                <div style={{ fontSize: '13px', color: '#FFFFFF', marginTop: '6px' }}>
+                                  Lo sentimos, esta cita ha sido cancelada por el barbero. Puedes
+                                  reservar otro hueco arriba o escribirnos por WhatsApp.
+                                </div>
+                              )}
                             </div>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+
+                            {wasCancelledByBarber ? (
                               <a
-                                href={calLink}
+                                href={`https://wa.me/${BARBER_CONFIG.whatsappNumber}?text=${encodeURIComponent(
+                                  `Hola Sergio, he visto que se canceló mi cita del ${formattedDate} a las ${formattedTime}. ¿Qué otro hueco tienes libre?`
+                                )}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="btn-primary"
                                 style={{ padding: '12px 18px' }}
                               >
-                                Google Calendar
+                                Hablar por WhatsApp
                               </a>
-                              <button
-                                type="button"
-                                onClick={() => handleCancelAppointment(appt.id)}
-                                className="btn-outline"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
+                            ) : (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                                <a
+                                  href={calLink}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="btn-primary"
+                                  style={{ padding: '12px 18px' }}
+                                >
+                                  Google Calendar
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelOwnAppointment(appt.id)}
+                                  className="btn-outline"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            )}
                           </div>
                         );
                       })}
