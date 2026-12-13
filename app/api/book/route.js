@@ -7,6 +7,13 @@ const supabaseAdmin = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY
 );
 
+function isAdminEmail(email) {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  const ownerEmail = (process.env.GOOGLE_CALENDAR_ID || '').trim().toLowerCase();
+  return normalized === ownerEmail || normalized === 'sergioo.barber@gmail.com';
+}
+
 function getMadridOffset(dateStr) {
   const probe = new Date(`${dateStr}T12:00:00Z`);
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -31,12 +38,51 @@ function getCalendarClient() {
   return google.calendar({ version: 'v3', auth });
 }
 
-// Consultar horas ya ocupadas en una fecha
+// Consultar horas ocupadas O cargar datos del Panel de Barbero (?admin=true)
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
-    const date = searchParams.get('date');
+    const isAdminQuery = searchParams.get('admin') === 'true';
 
+    if (isAdminQuery) {
+      const authHeader = request.headers.get('authorization');
+      if (!authHeader) {
+        return NextResponse.json({ isAdmin: false }, { status: 401 });
+      }
+
+      const token = authHeader.replace('Bearer ', '');
+      const { data: userData } = await supabaseAdmin.auth.getUser(token);
+      if (!userData?.user || !isAdminEmail(userData.user.email)) {
+        return NextResponse.json({ isAdmin: false }, { status: 403 });
+      }
+
+      const nowIso = new Date().toISOString();
+
+      // Todas las próximas citas confirmadas
+      const { data: upcoming } = await supabaseAdmin
+        .from('appointments')
+        .select('*, services(name, price)')
+        .eq('status', 'confirmed')
+        .gte('start_time', nowIso)
+        .order('start_time', { ascending: true });
+
+      // Citas canceladas por clientes que el barbero aún no ha visto
+      const { data: clientCancelled } = await supabaseAdmin
+        .from('appointments')
+        .select('*, services(name, price)')
+        .eq('status', 'cancelled')
+        .eq('cancelled_by', 'client')
+        .eq('admin_seen', false)
+        .order('start_time', { ascending: true });
+
+      return NextResponse.json({
+        isAdmin: true,
+        upcoming: upcoming || [],
+        clientCancelled: clientCancelled || [],
+      });
+    }
+
+    const date = searchParams.get('date');
     if (!date) {
       return NextResponse.json({ bookedSlots: [] });
     }
@@ -90,7 +136,6 @@ export async function POST(request) {
     const body = await request.json();
     const { serviceId, date, time, clientPhone } = body;
 
-    // Validación estricta de teléfono obligatorio
     const cleanPhone = (clientPhone || '').trim();
     const digitsOnly = cleanPhone.replace(/\D/g, '');
     if (!cleanPhone || digitsOnly.length < 9) {
@@ -104,7 +149,6 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Faltan datos de servicio, día u hora.' }, { status: 400 });
     }
 
-    // Buscar servicio en Supabase
     const { data: service, error: serviceError } = await supabaseAdmin
       .from('services')
       .select('*')
@@ -120,7 +164,6 @@ export async function POST(request) {
     const startDate = new Date(startIso);
     const endDate = new Date(startDate.getTime() + (service.duration_minutes || 45) * 60000);
 
-    // Comprobar que la hora no se haya ocupado hace un segundo
     const { data: existing } = await supabaseAdmin
       .from('appointments')
       .select('id')
@@ -140,7 +183,6 @@ export async function POST(request) {
       'Cliente';
     const clientEmail = userData.user.email || '';
 
-    // Guardar en Google Calendar
     let googleEventId = null;
     try {
       const calendar = getCalendarClient();
@@ -169,7 +211,6 @@ export async function POST(request) {
       console.error('Error Google Calendar:', calErr);
     }
 
-    // Guardar en Supabase
     const { data: inserted, error: insertError } = await supabaseAdmin
       .from('appointments')
       .insert({
@@ -197,7 +238,7 @@ export async function POST(request) {
   }
 }
 
-// Cancelar cita
+// Cancelar cita (tanto por el cliente como por el barbero desde su panel)
 export async function DELETE(request) {
   try {
     const authHeader = request.headers.get('authorization');
@@ -213,24 +254,34 @@ export async function DELETE(request) {
 
     const { searchParams } = new URL(request.url);
     const id = searchParams.get('id');
+    const byParam = searchParams.get('by');
     if (!id) {
       return NextResponse.json({ error: 'ID de cita requerido.' }, { status: 400 });
     }
 
-    const { data: appt } = await supabaseAdmin
+    const callerIsAdmin = isAdminEmail(userData.user.email);
+    const cancelledByBarber = callerIsAdmin && byParam === 'barber';
+
+    let query = supabaseAdmin
       .from('appointments')
-      .select('*')
-      .eq('id', id)
-      .eq('user_id', userData.user.id)
-      .single();
+      .select('*, services(name)')
+      .eq('id', id);
+
+    if (!callerIsAdmin) {
+      query = query.eq('user_id', userData.user.id);
+    }
+
+    const { data: appt } = await query.single();
 
     if (!appt) {
       return NextResponse.json({ error: 'Cita no encontrada.' }, { status: 404 });
     }
 
+    const calendar = getCalendarClient();
+
+    // 1. Borrar el hueco del Google Calendar del barbero
     if (appt.google_event_id) {
       try {
-        const calendar = getCalendarClient();
         await calendar.events.delete({
           calendarId: process.env.GOOGLE_CALENDAR_ID,
           eventId: appt.google_event_id,
@@ -240,13 +291,91 @@ export async function DELETE(request) {
       }
     }
 
+    // 2. Si cancela el CLIENTE, crear un aviso inmediato en tu Google Calendar para que te llegue notificación al móvil
+    if (!cancelledByBarber) {
+      try {
+        const apptDateObj = new Date(appt.start_time);
+        const dayFormatted = apptDateObj.toLocaleDateString('es-ES', {
+          timeZone: 'Europe/Madrid',
+          weekday: 'long',
+          day: 'numeric',
+          month: 'short',
+        });
+        const timeFormatted = apptDateObj.toLocaleTimeString('es-ES', {
+          timeZone: 'Europe/Madrid',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+
+        const alertStart = new Date(Date.now() + 60 * 1000);
+        const alertEnd = new Date(alertStart.getTime() + 15 * 60000);
+
+        await calendar.events.insert({
+          calendarId: process.env.GOOGLE_CALENDAR_ID,
+          requestBody: {
+            summary: `❌ CITA CANCELADA: ${appt.client_name} (${dayFormatted} ${timeFormatted})`,
+            description: `El cliente ${appt.client_name} (Tel: ${appt.client_phone || 'sin teléfono'}) ha cancelado su cita de ${appt.services?.name || 'Barbería'} prevista para el ${dayFormatted} a las ${timeFormatted}. El hueco vuelve a estar libre en la web.`,
+            start: {
+              dateTime: alertStart.toISOString(),
+              timeZone: 'Europe/Madrid',
+            },
+            end: {
+              dateTime: alertEnd.toISOString(),
+              timeZone: 'Europe/Madrid',
+            },
+            reminders: {
+              useDefault: false,
+              overrides: [{ method: 'popup', minutes: 0 }],
+            },
+          },
+        });
+      } catch (alertErr) {
+        console.error('Error creando alerta de cancelación:', alertErr);
+      }
+    }
+
+    // 3. Guardar en Supabase quién canceló
     await supabaseAdmin
       .from('appointments')
-      .update({ status: 'cancelled' })
+      .update({
+        status: 'cancelled',
+        cancelled_by: cancelledByBarber ? 'barber' : 'client',
+        admin_seen: cancelledByBarber ? true : false,
+      })
       .eq('id', id);
 
     return NextResponse.json({ success: true });
   } catch {
     return NextResponse.json({ error: 'No se pudo cancelar la cita.' }, { status: 500 });
+  }
+}
+
+// Marcar aviso de cancelación como visto por el barbero
+export async function PATCH(request) {
+  try {
+    const authHeader = request.headers.get('authorization');
+    if (!authHeader) {
+      return NextResponse.json({ error: 'No autorizado.' }, { status: 401 });
+    }
+
+    const token = authHeader.replace('Bearer ', '');
+    const { data: userData } = await supabaseAdmin.auth.getUser(token);
+    if (!userData?.user || !isAdminEmail(userData.user.email)) {
+      return NextResponse.json({ error: 'Acceso denegado.' }, { status: 403 });
+    }
+
+    const { appointmentId } = await request.json();
+    if (!appointmentId) {
+      return NextResponse.json({ error: 'Falta appointmentId.' }, { status: 400 });
+    }
+
+    await supabaseAdmin
+      .from('appointments')
+      .update({ admin_seen: true })
+      .eq('id', appointmentId);
+
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: 'Error al actualizar el aviso.' }, { status: 500 });
   }
 }
