@@ -312,6 +312,16 @@ function getAppleAutoSyncUrl(userId) {
   return `webcal://${window.location.host}/api/ics?userId=${encodeURIComponent(userId)}`;
 }
 
+function getBarberAppleWebcalUrl() {
+  if (typeof window === 'undefined') return '#';
+  return `webcal://${window.location.host}/api/ics?barber=true`;
+}
+
+function getBarberAppleHttpsUrl() {
+  if (typeof window === 'undefined') return '';
+  return `${window.location.origin}/api/ics?barber=true`;
+}
+
 function formatWaPhone(raw) {
   const digits = (raw || '').replace(/\D/g, '');
   return digits.length === 9 ? `34${digits}` : digits;
@@ -324,6 +334,14 @@ function isTomorrowMadrid(isoString) {
   const tomorrowIso = probe.toISOString().slice(0, 10);
   const { isoDate } = getMadridDateAndTime(isoString);
   return isoDate === tomorrowIso;
+}
+
+function isAppointmentStillActive(appt, nowMs) {
+  if (!appt) return false;
+  const endMs = appt.end_time
+    ? new Date(appt.end_time).getTime()
+    : new Date(appt.start_time).getTime() + 45 * 60000;
+  return endMs > nowMs;
 }
 
 function SmartPhoto({ src, fallback, alt, className, style, loading = 'eager' }) {
@@ -594,6 +612,7 @@ export default function BarberShopPage() {
   const [session, setSession] = useState(null);
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [weeklySchedule, setWeeklySchedule] = useState(DEFAULT_WEEKLY_SCHEDULE);
   const [dateOverrides, setDateOverrides] = useState([]);
@@ -614,6 +633,7 @@ export default function BarberShopPage() {
   const [adminClientCancelled, setAdminClientCancelled] = useState([]);
   const [barberCancelledToNotify, setBarberCancelledToNotify] = useState([]);
   const [copiedFreeSlotsMsg, setCopiedFreeSlotsMsg] = useState(false);
+  const [copiedAppleUrlMsg, setCopiedAppleUrlMsg] = useState(false);
   const [cancellingDayLoading, setCancellingDayLoading] = useState(false);
   const [remindingTomorrowLoading, setRemindingTomorrowLoading] = useState(false);
   const [remindTomorrowBanner, setRemindTomorrowBanner] = useState('');
@@ -627,6 +647,7 @@ export default function BarberShopPage() {
   const [rescheduledToNotify, setRescheduledToNotify] = useState([]);
 
   const [scheduleDropdownOpen, setScheduleDropdownOpen] = useState(false);
+  const [appointmentsDropdownOpen, setAppointmentsDropdownOpen] = useState(false);
   const [extraDateInput, setExtraDateInput] = useState('');
   const [extraStartInput, setExtraStartInput] = useState('10:00');
   const [extraEndInput, setExtraEndInput] = useState('20:00');
@@ -653,6 +674,14 @@ export default function BarberShopPage() {
           .map((e) => e.toLowerCase())
           .includes(session.user.email.toLowerCase())
     );
+
+  // Actualizar reloj interno cada 30 segundos para ocultar automáticamente citas ya pasadas
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -726,7 +755,7 @@ export default function BarberShopPage() {
       .from('appointments')
       .select('*, services(name, price)')
       .eq('user_id', userId)
-      .gte('start_time', nowIso)
+      .gt('end_time', nowIso)
       .order('start_time', { ascending: true });
 
     const dismissedIds = getDismissedCancellationIds();
@@ -1082,7 +1111,7 @@ export default function BarberShopPage() {
   async function handleQuickCancelSelectedDay() {
     if (!session || !selectedDay) return;
 
-    const existingCount = adminUpcoming.filter((appt) => {
+    const existingCount = activeAdminUpcoming.filter((appt) => {
       const { isoDate } = getMadridDateAndTime(appt.start_time);
       return isoDate === selectedDay.isoDate;
     }).length;
@@ -1152,7 +1181,7 @@ export default function BarberShopPage() {
   async function handleBarberCancelClient(appt) {
     if (!session) return;
     const confirmed = window.confirm(
-      `¿Seguro que quieres cancelar la cita de ${appt.client_name}? El hueco quedará libre en la web y se borrará de tu Google Calendar.`
+      `¿Seguro que quieres cancelar la cita de ${appt.client_name}? El hueco quedará libre en la web y se borrará de tu calendario.`
     );
     if (!confirmed) return;
 
@@ -1344,22 +1373,33 @@ export default function BarberShopPage() {
     }
   }
 
+  // Filtrar en tiempo real para que las citas ya pasadas desaparezcan de ambos paneles
+  const activeAdminUpcoming = adminUpcoming.filter((appt) =>
+    isAppointmentStillActive(appt, nowMs)
+  );
+  const activeAdminClientCancelled = adminClientCancelled.filter((appt) =>
+    isAppointmentStillActive(appt, nowMs)
+  );
+  const activeUserAppointments = userAppointments.filter((appt) =>
+    isAppointmentStillActive(appt, nowMs)
+  );
+
   const todayIsoMadrid = getTodayIsoMadrid();
   const currentMinutesMadrid = getCurrentMinutesMadrid();
 
-  const tomorrowAppointments = adminUpcoming.filter((appt) =>
+  const tomorrowAppointments = activeAdminUpcoming.filter((appt) =>
     isTomorrowMadrid(appt.start_time)
   );
   const pendingTomorrowAppointments = tomorrowAppointments.filter(
     (appt) => !appt.reminder_sent
   );
-  const unsyncedCalendarAppointments = adminUpcoming.filter(
+  const unsyncedCalendarAppointments = activeAdminUpcoming.filter(
     (appt) => !appt.google_event_id
   );
 
   const dayBookedHoursSet = new Set();
   if (selectedDay) {
-    adminUpcoming.forEach((appt) => {
+    activeAdminUpcoming.forEach((appt) => {
       const { isoDate, hhmm } = getMadridDateAndTime(appt.start_time);
       if (isoDate === selectedDay.isoDate) {
         dayBookedHoursSet.add(hhmm);
@@ -1391,6 +1431,15 @@ export default function BarberShopPage() {
       navigator.clipboard.writeText(text);
       setCopiedFreeSlotsMsg(true);
       setTimeout(() => setCopiedFreeSlotsMsg(false), 3000);
+    }
+  }
+
+  function handleCopyBarberAppleCalendarUrl() {
+    const url = getBarberAppleHttpsUrl();
+    if (typeof navigator !== 'undefined' && navigator.clipboard && url) {
+      navigator.clipboard.writeText(url);
+      setCopiedAppleUrlMsg(true);
+      setTimeout(() => setCopiedAppleUrlMsg(false), 3500);
     }
   }
 
@@ -1732,7 +1781,7 @@ export default function BarberShopPage() {
             </h2>
             <p className="section-subtitle">
               {isAdmin
-                ? 'Consulta qué huecos quedan libres u ocupados, envía recordatorios automáticos del día de antes, reprograma o cancela citas y gestiona tus horarios.'
+                ? 'Consulta qué huecos quedan libres u ocupados, conecta tu Apple Calendar, envía recordatorios automáticos y gestiona tus citas.'
                 : 'Sigue los 4 pasos para reservar tu hueco (45 min por cita). Más abajo tienes tu sección separada de Mis Citas.'}
             </p>
           </div>
@@ -1795,65 +1844,105 @@ export default function BarberShopPage() {
                 </button>
               </div>
 
-              {/* AVISO SI HAY CITAS SIN PASAR A GOOGLE CALENDAR */}
-              {(unsyncedCalendarAppointments.length > 0 || syncCalendarBanner) && (
+              {/* SINCRONIZACIÓN AUTOMÁTICA CON APPLE CALENDAR Y GOOGLE CALENDAR */}
+              <div
+                style={{
+                  backgroundColor: '#1E1E1E',
+                  border: '1px solid #B8A36E',
+                  padding: '20px',
+                  marginBottom: '24px',
+                }}
+              >
                 <div
                   style={{
-                    backgroundColor: '#1E1E1E',
-                    border: '1px solid #B8A36E',
-                    padding: '18px 20px',
-                    marginBottom: '24px',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '14px',
                   }}
                 >
+                  <div>
+                    <span className="booking-step-label" style={{ marginBottom: '4px' }}>
+                      Apple Calendar Automático (iPhone / Mac)
+                    </span>
+                    <p style={{ color: '#CCCCCC', fontSize: '13px' }}>
+                      Suscríbete una sola vez para que todas tus reservas, cambios y cancelaciones
+                      se sincronicen automáticamente en la app Calendario de tu iPhone.
+                    </p>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                    <a
+                      href={getBarberAppleWebcalUrl()}
+                      className="btn-primary"
+                      style={{ padding: '12px 18px' }}
+                    >
+                      Conectar Apple Calendar (1 toque)
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleCopyBarberAppleCalendarUrl}
+                      className="btn-outline"
+                      style={{
+                        padding: '12px 16px',
+                        borderColor: '#B8A36E',
+                        color: '#B8A36E',
+                      }}
+                    >
+                      {copiedAppleUrlMsg ? '¡Enlace copiado!' : 'Copiar enlace'}
+                    </button>
+                  </div>
+                </div>
+
+                {unsyncedCalendarAppointments.length > 0 && (
                   <div
                     style={{
+                      marginTop: '14px',
+                      paddingTop: '14px',
+                      borderTop: '1px solid #2A2A2A',
                       display: 'flex',
                       flexWrap: 'wrap',
                       justifyContent: 'space-between',
                       alignItems: 'center',
-                      gap: '14px',
+                      gap: '12px',
                     }}
                   >
-                    <div>
-                      <span className="booking-step-label" style={{ marginBottom: '4px' }}>
-                        Google Calendar · Citas pendientes de anotar ({unsyncedCalendarAppointments.length})
-                      </span>
-                      <p style={{ color: '#CCCCCC', fontSize: '13px' }}>
-                        {unsyncedCalendarAppointments.length > 0
-                          ? `Hay ${unsyncedCalendarAppointments.length} cita(s) futura(s) que no se anotaron durante el fallo. Púlsalo para pasarlas todas ahora a tu Google Calendar.`
-                          : 'Todas tus citas futuras están sincronizadas con Google Calendar.'}
-                      </p>
-                    </div>
-                    {unsyncedCalendarAppointments.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={syncingCalendarLoading}
-                        onClick={handleSyncMissingToGoogleCalendar}
-                        className="btn-primary"
-                        style={{ padding: '12px 18px' }}
-                      >
-                        {syncingCalendarLoading
-                          ? 'Pasando a Google Calendar...'
-                          : `Pasar ${unsyncedCalendarAppointments.length} cita(s) a Google Calendar`}
-                      </button>
-                    )}
-                  </div>
-                  {syncCalendarBanner && (
-                    <p
+                    <p style={{ color: '#CCCCCC', fontSize: '13px' }}>
+                      Tienes <strong style={{ color: '#FFFFFF' }}>{unsyncedCalendarAppointments.length}</strong> cita(s) pendiente(s) de anotar en Google Calendar.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={syncingCalendarLoading}
+                      onClick={handleSyncMissingToGoogleCalendar}
+                      className="btn-outline"
                       style={{
+                        padding: '10px 16px',
+                        borderColor: '#B8A36E',
                         color: '#B8A36E',
-                        fontWeight: 700,
-                        fontSize: '13px',
-                        marginTop: '12px',
-                        paddingTop: '10px',
-                        borderTop: '1px solid #2A2A2A',
                       }}
                     >
-                      {syncCalendarBanner}
-                    </p>
-                  )}
-                </div>
-              )}
+                      {syncingCalendarLoading
+                        ? 'Pasando a Google Calendar...'
+                        : `Pasar ${unsyncedCalendarAppointments.length} a Google Calendar`}
+                    </button>
+                  </div>
+                )}
+
+                {syncCalendarBanner && (
+                  <p
+                    style={{
+                      color: '#B8A36E',
+                      fontWeight: 700,
+                      fontSize: '13px',
+                      marginTop: '12px',
+                      paddingTop: '10px',
+                      borderTop: '1px solid #2A2A2A',
+                    }}
+                  >
+                    {syncCalendarBanner}
+                  </p>
+                )}
+              </div>
 
               {/* RECORDATORIOS AUTOMÁTICOS DEL DÍA DE ANTES (MAÑANA) */}
               <div
@@ -1989,7 +2078,7 @@ export default function BarberShopPage() {
                 )}
               </div>
 
-              {adminClientCancelled.length > 0 && (
+              {activeAdminClientCancelled.length > 0 && (
                 <div
                   style={{
                     backgroundColor: '#2A1215',
@@ -2002,10 +2091,10 @@ export default function BarberShopPage() {
                     className="booking-step-label"
                     style={{ color: '#FFFFFF', marginBottom: '12px' }}
                   >
-                    Aviso: Clientes que han cancelado su cita ({adminClientCancelled.length})
+                    Aviso: Clientes que han cancelado su cita ({activeAdminClientCancelled.length})
                   </span>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-                    {adminClientCancelled.map((appt) => {
+                    {activeAdminClientCancelled.map((appt) => {
                       const dObj = new Date(appt.start_time);
                       const dStr = dObj.toLocaleDateString('es-ES', {
                         timeZone: 'Europe/Madrid',
@@ -2762,7 +2851,7 @@ export default function BarberShopPage() {
                   backgroundColor: '#141414',
                   border: '1px solid #2A2A2A',
                   padding: '20px',
-                  marginBottom: '32px',
+                  marginBottom: '28px',
                 }}
               >
                 <div
@@ -2999,148 +3088,195 @@ export default function BarberShopPage() {
                 </form>
               )}
 
-              <span className="booking-step-label" style={{ marginBottom: '14px' }}>
-                Todas las Citas Reservadas ({adminUpcoming.length})
-              </span>
+              {/* DESPLEGABLE DE TODAS LAS CITAS RESERVADAS */}
+              <div
+                style={{
+                  border: '1px solid #2A2A2A',
+                  backgroundColor: '#1E1E1E',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => setAppointmentsDropdownOpen(!appointmentsDropdownOpen)}
+                  style={{
+                    width: '100%',
+                    backgroundColor: 'transparent',
+                    border: 'none',
+                    color: '#FFFFFF',
+                    padding: '16px 18px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span
+                    className="font-heading"
+                    style={{
+                      fontSize: '13px',
+                      fontWeight: 700,
+                      letterSpacing: '0.08em',
+                      textTransform: 'uppercase',
+                      color: '#B8A36E',
+                    }}
+                  >
+                    Todas las Citas Reservadas ({activeAdminUpcoming.length})
+                  </span>
+                  <span style={{ color: '#B8A36E', fontWeight: 700, fontSize: '16px' }}>
+                    {appointmentsDropdownOpen ? '▲ Cerrar' : '▼ Abrir'}
+                  </span>
+                </button>
 
-              {adminUpcoming.length === 0 ? (
-                <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
-                  Aún no hay citas futuras reservadas.
-                </p>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                  {adminUpcoming.map((appt) => {
-                    const dateObj = new Date(appt.start_time);
-                    const dayLabel = dateObj.toLocaleDateString('es-ES', {
-                      timeZone: 'Europe/Madrid',
-                      weekday: 'long',
-                      day: 'numeric',
-                      month: 'short',
-                    });
-                    const timeLabel = dateObj.toLocaleTimeString('es-ES', {
-                      timeZone: 'Europe/Madrid',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    });
-                    const tomorrowBadge = isTomorrowMadrid(appt.start_time);
+                {appointmentsDropdownOpen && (
+                  <div
+                    style={{
+                      borderTop: '1px solid #2A2A2A',
+                      padding: '20px 18px',
+                      backgroundColor: '#141414',
+                    }}
+                  >
+                    {activeAdminUpcoming.length === 0 ? (
+                      <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
+                        Aún no hay citas futuras reservadas.
+                      </p>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                        {activeAdminUpcoming.map((appt) => {
+                          const dateObj = new Date(appt.start_time);
+                          const dayLabel = dateObj.toLocaleDateString('es-ES', {
+                            timeZone: 'Europe/Madrid',
+                            weekday: 'long',
+                            day: 'numeric',
+                            month: 'short',
+                          });
+                          const timeLabel = dateObj.toLocaleTimeString('es-ES', {
+                            timeZone: 'Europe/Madrid',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                          const tomorrowBadge = isTomorrowMadrid(appt.start_time);
 
-                    return (
-                      <div
-                        key={appt.id}
-                        style={{
-                          backgroundColor: '#1E1E1E',
-                          border: tomorrowBadge
-                            ? '1px solid #B8A36E'
-                            : '1px solid #2A2A2A',
-                          padding: '16px',
-                          display: 'flex',
-                          flexWrap: 'wrap',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: '14px',
-                        }}
-                      >
-                        <div>
-                          <div
-                            style={{
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              alignItems: 'center',
-                              gap: '8px',
-                              marginBottom: '4px',
-                            }}
-                          >
-                            <strong style={{ color: '#FFFFFF', fontSize: '16px' }}>
-                              {dayLabel.charAt(0).toUpperCase() + dayLabel.slice(1)} ·{' '}
-                              {timeLabel}
-                            </strong>
-                            {tomorrowBadge && (
-                              <span
-                                style={{
-                                  backgroundColor: '#B8A36E',
-                                  color: '#FFFFFF',
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  padding: '2px 8px',
-                                  textTransform: 'uppercase',
-                                }}
-                              >
-                                Mañana
-                              </span>
-                            )}
-                            {appt.rescheduled_by_barber && (
-                              <span
-                                style={{
-                                  border: '1px solid #B8A36E',
-                                  color: '#B8A36E',
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  padding: '2px 8px',
-                                  textTransform: 'uppercase',
-                                }}
-                              >
-                                Reprogramada
-                              </span>
-                            )}
-                            {appt.reminder_sent && (
-                              <span
-                                style={{
-                                  border: '1px solid #B8A36E',
-                                  color: '#B8A36E',
-                                  fontSize: '11px',
-                                  fontWeight: 700,
-                                  padding: '2px 8px',
-                                  textTransform: 'uppercase',
-                                }}
-                              >
-                                Recordado
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ color: '#CCCCCC', fontSize: '14px' }}>
-                            <strong>{appt.client_name}</strong> ·{' '}
-                            {appt.services?.name || 'Servicio'} · Tel:{' '}
-                            <span style={{ color: '#B8A36E', fontWeight: 700 }}>
-                              {appt.client_phone}
-                            </span>
-                          </div>
-                        </div>
+                          return (
+                            <div
+                              key={appt.id}
+                              style={{
+                                backgroundColor: '#1E1E1E',
+                                border: tomorrowBadge
+                                  ? '1px solid #B8A36E'
+                                  : '1px solid #2A2A2A',
+                                padding: '16px',
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '14px',
+                              }}
+                            >
+                              <div>
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                    marginBottom: '4px',
+                                  }}
+                                >
+                                  <strong style={{ color: '#FFFFFF', fontSize: '16px' }}>
+                                    {dayLabel.charAt(0).toUpperCase() + dayLabel.slice(1)} ·{' '}
+                                    {timeLabel}
+                                  </strong>
+                                  {tomorrowBadge && (
+                                    <span
+                                      style={{
+                                        backgroundColor: '#B8A36E',
+                                        color: '#FFFFFF',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        textTransform: 'uppercase',
+                                      }}
+                                    >
+                                      Mañana
+                                    </span>
+                                  )}
+                                  {appt.rescheduled_by_barber && (
+                                    <span
+                                      style={{
+                                        border: '1px solid #B8A36E',
+                                        color: '#B8A36E',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        textTransform: 'uppercase',
+                                      }}
+                                    >
+                                      Reprogramada
+                                    </span>
+                                  )}
+                                  {appt.reminder_sent && (
+                                    <span
+                                      style={{
+                                        border: '1px solid #B8A36E',
+                                        color: '#B8A36E',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        textTransform: 'uppercase',
+                                      }}
+                                    >
+                                      Recordado
+                                    </span>
+                                  )}
+                                </div>
+                                <div style={{ color: '#CCCCCC', fontSize: '14px' }}>
+                                  <strong>{appt.client_name}</strong> ·{' '}
+                                  {appt.services?.name || 'Servicio'} · Tel:{' '}
+                                  <span style={{ color: '#B8A36E', fontWeight: 700 }}>
+                                    {appt.client_phone}
+                                  </span>
+                                </div>
+                              </div>
 
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                          <button
-                            type="button"
-                            onClick={() => handleBarberRemindClient(appt)}
-                            className="btn-primary"
-                            style={{ padding: '12px 14px' }}
-                          >
-                            {appt.reminder_sent ? 'Volver a Recordar' : 'Recordar WhatsApp'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openRescheduleEditor(appt)}
-                            className="btn-outline"
-                            style={{ padding: '12px 14px' }}
-                          >
-                            Cambiar Cita
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleBarberCancelClient(appt)}
-                            className="btn-outline"
-                            style={{
-                              padding: '12px 14px',
-                              borderColor: '#8B2635',
-                              color: '#FFFFFF',
-                            }}
-                          >
-                            Cancelar
-                          </button>
-                        </div>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleBarberRemindClient(appt)}
+                                  className="btn-primary"
+                                  style={{ padding: '12px 14px' }}
+                                >
+                                  {appt.reminder_sent ? 'Volver a Recordar' : 'Recordar WhatsApp'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openRescheduleEditor(appt)}
+                                  className="btn-outline"
+                                  style={{ padding: '12px 14px' }}
+                                >
+                                  Cambiar Cita
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleBarberCancelClient(appt)}
+                                  className="btn-outline"
+                                  style={{
+                                    padding: '12px 14px',
+                                    borderColor: '#8B2635',
+                                    color: '#FFFFFF',
+                                  }}
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           ) : (
             /* =====================================================================
@@ -3174,7 +3310,7 @@ export default function BarberShopPage() {
                         color: '#B8A36E',
                       }}
                     >
-                      Ver Mis Citas ({userAppointments.length}) ↓
+                      Ver Mis Citas ({activeUserAppointments.length}) ↓
                     </a>
                     <button type="button" onClick={handleLogout} className="btn-outline">
                       Cerrar Sesión
@@ -3411,7 +3547,7 @@ export default function BarberShopPage() {
                         marginBottom: '6px',
                       }}
                     >
-                      Mis Citas ({userAppointments.length})
+                      Mis Citas ({activeUserAppointments.length})
                     </h3>
                     <p style={{ color: '#8E8E8E', fontSize: '13px' }}>
                       Aquí tienes tus reservas confirmadas, avisos de cambio y botones para tu calendario.
@@ -3432,13 +3568,13 @@ export default function BarberShopPage() {
                   </a>
                 </div>
 
-                {userAppointments.length === 0 ? (
+                {activeUserAppointments.length === 0 ? (
                   <p style={{ color: '#8E8E8E', fontSize: '14px', padding: '12px 0' }}>
                     No tienes ninguna cita pendiente ahora mismo. Puedes reservar arriba en 1 minuto.
                   </p>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                    {userAppointments.map((appt) => {
+                    {activeUserAppointments.map((appt) => {
                       const dateObj = new Date(appt.start_time);
                       const formattedDate = dateObj.toLocaleDateString('es-ES', {
                         timeZone: 'Europe/Madrid',
