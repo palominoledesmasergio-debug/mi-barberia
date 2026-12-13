@@ -4,19 +4,20 @@ import React, { useEffect, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
 // =========================================================================
-// EDITA AQUÍ TUS DATOS DE CONTACTO, DIRECCIÓN Y FOTOS
+// EDITA AQUÍ TUS DATOS DE CONTACTO, CORREO DE ADMIN Y FOTOS
 // =========================================================================
 const BARBER_CONFIG = {
   brandName: 'SERGIO BARBER',
   city: 'Alcalá la Real, Jaén',
   address: 'Alcalá la Real, Jaén (23680)',
   email: 'sergiobarber1207@gmail.com',
-  phoneDisplay: '+34 644 72 09 25', // Cambia por tu teléfono real
+  // Pon aquí el correo Gmail con el que entras tú para ver el Panel de Recordatorios:
+  adminEmails: ['sergiobarber1207@gmail.com'],
+  phoneDisplay: '+34 644 729 025', // Cambia por tu teléfono real
   whatsappNumber: '34644720925',   // Tu teléfono con 34 delante, sin espacios ni +
   instagramHandle: 'sergioo_baarber',
   instagramUrl: 'https://instagram.com/sergioo_baarber',
   photos: {
-    // Sube tus fotos en GitHub a la carpeta public/images/ con estos nombres:
     hero: '/images/hero.jpg',
     heroFallback:
       'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1800&q=80',
@@ -37,6 +38,13 @@ const BARBER_CONFIG = {
         src: '/images/corte-2.jpg',
         fallback:
           'https://images.unsplash.com/photo-1622286342621-4bd786c2447c?auto=format&fit=crop&w=800&q=80',
+      },
+      {
+        title: 'Degradado Skin Fade',
+        subtitle: '10,00 € · 45 MIN',
+        src: '/images/corte-3.jpg',
+        fallback:
+          'https://images.unsplash.com/photo-1599351431202-1e0f0137899a?auto=format&fit=crop&w=800&q=80',
       },
       {
         title: 'Nuestro Salón',
@@ -63,7 +71,7 @@ function getUpcomingOpenDays() {
   cursor.setHours(12, 0, 0, 0);
 
   while (days.length < 8) {
-    const dow = cursor.getDay(); // 5 = Viernes, 6 = Sábado
+    const dow = cursor.getDay();
     if (dow === 5 || dow === 6) {
       const yyyy = cursor.getFullYear();
       const mm = String(cursor.getMonth() + 1).padStart(2, '0');
@@ -84,6 +92,32 @@ function getUpcomingOpenDays() {
     cursor.setDate(cursor.getDate() + 1);
   }
   return days;
+}
+
+// Genera el enlace directo para guardar el evento en el Google Calendar del cliente
+function buildGoogleCalendarUrl({ serviceName, startTime, endTime }) {
+  const formatUtc = (iso) =>
+    new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+
+  const startStr = formatUtc(startTime);
+  const endStr = endTime
+    ? formatUtc(endTime)
+    : formatUtc(new Date(new Date(startTime).getTime() + 45 * 60000).toISOString());
+
+  const params = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: `Cita en ${BARBER_CONFIG.brandName} · ${serviceName}`,
+    dates: `${startStr}/${endStr}`,
+    details: `Reserva confirmada en ${BARBER_CONFIG.brandName}. Si necesitas modificar o cancelar tu cita, entra en la web o escríbenos por WhatsApp.`,
+    location: BARBER_CONFIG.address,
+  });
+
+  return `https://calendar.google.com/calendar/render?${params.toString()}`;
+}
+
+function formatWaPhone(raw) {
+  const digits = (raw || '').replace(/\D/g, '');
+  return digits.length === 9 ? `34${digits}` : digits;
 }
 
 function SmartPhoto({ src, fallback, alt, className, style }) {
@@ -112,10 +146,17 @@ export default function BarberShopPage() {
   const [selectedTime, setSelectedTime] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [pendingAppointments, setPendingAppointments] = useState([]);
+  const [tomorrowReminders, setTomorrowReminders] = useState([]);
   const [loadingBooking, setLoadingBooking] = useState(false);
-  const [feedback, setFeedback] = useState({ type: '', text: '' });
+  const [feedback, setFeedback] = useState({ type: '', text: '', calendarUrl: '' });
 
-  // Cargar sesión y servicios
+  const isAdmin = Boolean(
+    session?.user?.email &&
+      BARBER_CONFIG.adminEmails
+        .map((e) => e.toLowerCase())
+        .includes(session.user.email.toLowerCase())
+  );
+
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
@@ -130,6 +171,7 @@ export default function BarberShopPage() {
         loadUserAppointments(newSession.user.id);
       } else {
         setPendingAppointments([]);
+        setTomorrowReminders([]);
       }
     });
 
@@ -148,7 +190,12 @@ export default function BarberShopPage() {
     return () => listener.subscription.unsubscribe();
   }, []);
 
-  // Cargar horas ocupadas al cambiar de día
+  useEffect(() => {
+    if (isAdmin) {
+      loadTomorrowReminders();
+    }
+  }, [isAdmin]);
+
   useEffect(() => {
     if (!selectedDay) return;
     setSelectedTime('');
@@ -173,6 +220,42 @@ export default function BarberShopPage() {
     setPendingAppointments(data || []);
   }
 
+  async function loadTomorrowReminders() {
+    try {
+      const res = await fetch('/api/reminders');
+      const data = await res.json();
+      setTomorrowReminders(data.appointments || []);
+    } catch {
+      setTomorrowReminders([]);
+    }
+  }
+
+  async function handleSendWhatsAppReminder(appt) {
+    const dateObj = new Date(appt.start_time);
+    const dayText = dateObj.toLocaleDateString('es-ES', {
+      timeZone: 'Europe/Madrid',
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    });
+    const timeText = dateObj.toLocaleTimeString('es-ES', {
+      timeZone: 'Europe/Madrid',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const msg = `Hola ${appt.client_name}, te recuerdo tu cita de mañana (${dayText}) a las ${timeText} en ${BARBER_CONFIG.brandName} (${appt.services?.name || 'Barbería'}). ¡Nos vemos mañana!`;
+    const waUrl = `https://wa.me/${formatWaPhone(appt.client_phone)}?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+
+    await fetch('/api/reminders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ appointmentId: appt.id }),
+    });
+    loadTomorrowReminders();
+  }
+
   async function handleGoogleLogin() {
     await supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -186,6 +269,7 @@ export default function BarberShopPage() {
     await supabase.auth.signOut();
     setSession(null);
     setPendingAppointments([]);
+    setTomorrowReminders([]);
   }
 
   const digitsCount = clientPhone.replace(/\D/g, '').length;
@@ -193,20 +277,21 @@ export default function BarberShopPage() {
 
   async function handleConfirmBooking(e) {
     e.preventDefault();
-    setFeedback({ type: '', text: '' });
+    setFeedback({ type: '', text: '', calendarUrl: '' });
 
     if (!session) {
-      setFeedback({ type: 'error', text: 'Inicia sesión con Google antes de reservar.' });
+      setFeedback({ type: 'error', text: 'Inicia sesión con Google antes de reservar.', calendarUrl: '' });
       return;
     }
     if (!selectedServiceId || !selectedDay || !selectedTime) {
-      setFeedback({ type: 'error', text: 'Selecciona servicio, día y hora libre.' });
+      setFeedback({ type: 'error', text: 'Selecciona servicio, día y hora libre.', calendarUrl: '' });
       return;
     }
     if (!isPhoneValid) {
       setFeedback({
         type: 'error',
         text: 'El número de teléfono es obligatorio (mínimo 9 dígitos).',
+        calendarUrl: '',
       });
       return;
     }
@@ -229,18 +314,33 @@ export default function BarberShopPage() {
 
       const data = await res.json();
       if (!res.ok) {
-        setFeedback({ type: 'error', text: data.error || 'Error al confirmar la cita.' });
+        setFeedback({
+          type: 'error',
+          text: data.error || 'Error al confirmar la cita.',
+          calendarUrl: '',
+        });
       } else {
+        const chosenService = services.find((s) => s.id === selectedServiceId);
+        const calendarUrl = data.appointment
+          ? buildGoogleCalendarUrl({
+              serviceName: chosenService?.name || 'Barbería',
+              startTime: data.appointment.start_time,
+              endTime: data.appointment.end_time,
+            })
+          : '';
+
         setFeedback({
           type: 'success',
-          text: `Cita confirmada para el ${selectedDay.label} a las ${selectedTime}. Te esperamos.`,
+          text: `Cita confirmada para el ${selectedDay.label} a las ${selectedTime}.`,
+          calendarUrl,
         });
         setBookedSlots((prev) => [...prev, selectedTime]);
         setSelectedTime('');
         loadUserAppointments(session.user.id);
+        if (isAdmin) loadTomorrowReminders();
       }
     } catch {
-      setFeedback({ type: 'error', text: 'Error de conexión al reservar.' });
+      setFeedback({ type: 'error', text: 'Error de conexión al reservar.', calendarUrl: '' });
     } finally {
       setLoadingBooking(false);
     }
@@ -257,6 +357,7 @@ export default function BarberShopPage() {
       });
       if (res.ok) {
         loadUserAppointments(session.user.id);
+        if (isAdmin) loadTomorrowReminders();
         fetch(`/api/book?date=${selectedDay.isoDate}`)
           .then((r) => r.json())
           .then((d) => setBookedSlots(d.bookedSlots || []));
@@ -310,7 +411,6 @@ export default function BarberShopPage() {
           </button>
         </div>
 
-        {/* Menú desplegable móvil */}
         {mobileMenuOpen && (
           <div
             style={{
@@ -335,11 +435,7 @@ export default function BarberShopPage() {
             <a href="#contacto" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
               Ubicación
             </a>
-            <a
-              href="#reservar"
-              className="btn-primary"
-              onClick={() => setMobileMenuOpen(false)}
-            >
+            <a href="#reservar" className="btn-primary" onClick={() => setMobileMenuOpen(false)}>
               Pedir Cita
             </a>
           </div>
@@ -376,8 +472,7 @@ export default function BarberShopPage() {
           style={{
             position: 'absolute',
             inset: 0,
-            background:
-              'linear-gradient(180deg, rgba(0,0,0,0.45) 0%, rgba(0,0,0,0.68) 100%)',
+            background: 'linear-gradient(180deg, rgba(0,0,0,0.45) 0%, rgba(0,0,0,0.68) 100%)',
             zIndex: 1,
           }}
         />
@@ -447,7 +542,6 @@ export default function BarberShopPage() {
             />
 
             <div className="tiles-subgrid">
-              {/* Tile 1 */}
               <div className="feature-tile">
                 <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="6" cy="6" r="3" />
@@ -459,7 +553,6 @@ export default function BarberShopPage() {
                 <h3>Cortes &amp; Degradados</h3>
               </div>
 
-              {/* Tile 2 */}
               <div className="feature-tile">
                 <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M4 17l10-10a2.828 2.828 0 1 1 4 4L8 21H4v-4z" />
@@ -468,7 +561,6 @@ export default function BarberShopPage() {
                 <h3>Arreglo de Barba</h3>
               </div>
 
-              {/* Tile 3 */}
               <div className="feature-tile">
                 <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <rect x="3" y="4" width="18" height="18" />
@@ -480,7 +572,6 @@ export default function BarberShopPage() {
                 <h3>Cita Online Sin Esperas</h3>
               </div>
 
-              {/* Tile 4 */}
               <div className="feature-tile">
                 <svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="12" cy="12" r="9" />
@@ -493,7 +584,7 @@ export default function BarberShopPage() {
         </div>
       </section>
 
-      {/* 4. MEDIA CATALOG GRID / GALERÍA DE TRABAJOS Y LOCAL (#141414) */}
+      {/* 4. MEDIA CATALOG GRID (#141414) */}
       <section
         id="galeria"
         className="section-charcoal"
@@ -535,7 +626,7 @@ export default function BarberShopPage() {
             <h2 className="section-h2">Reserva tu cita online</h2>
             <p className="section-subtitle">
               Viernes de 16:15 a 20:00 · Sábados de 10:00 a 13:45. Elige tu servicio,
-              indica tu número de teléfono y recibe confirmación instantánea.
+              indica tu número de teléfono y guarda la cita en tu Google Calendar.
             </p>
           </div>
 
@@ -582,23 +673,98 @@ export default function BarberShopPage() {
                   </button>
                 </div>
 
-                {/* Mensajes de confirmación o error */}
+                {/* PANEL DE BARBERO: RECORDATORIOS POR WHATSAPP PARA MAÑANA */}
+                {isAdmin && (
+                  <div
+                    style={{
+                      backgroundColor: '#141414',
+                      border: '1px solid #B8A36E',
+                      padding: '20px',
+                      marginBottom: '28px',
+                    }}
+                  >
+                    <span className="booking-step-label" style={{ marginBottom: '8px' }}>
+                      Panel de Barbero · Recordatorios de WhatsApp para mañana
+                    </span>
+                    {tomorrowReminders.length === 0 ? (
+                      <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
+                        No hay citas programadas para mañana.
+                      </p>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '12px' }}>
+                        {tomorrowReminders.map((appt) => {
+                          const timeStr = new Date(appt.start_time).toLocaleTimeString('es-ES', {
+                            timeZone: 'Europe/Madrid',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                          return (
+                            <div
+                              key={appt.id}
+                              style={{
+                                backgroundColor: '#1E1E1E',
+                                border: '1px solid #2A2A2A',
+                                padding: '12px 16px',
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: '10px',
+                              }}
+                            >
+                              <div>
+                                <strong style={{ color: '#FFFFFF' }}>
+                                  {timeStr} · {appt.client_name}
+                                </strong>
+                                <div style={{ fontSize: '13px', color: '#CCCCCC' }}>
+                                  {appt.services?.name} · Tel: {appt.client_phone}{' '}
+                                  {appt.reminder_sent ? '· (Aviso enviado)' : ''}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleSendWhatsAppReminder(appt)}
+                                className="btn-primary"
+                                style={{ padding: '12px 18px' }}
+                              >
+                                {appt.reminder_sent ? 'Reenviar WhatsApp' : 'Enviar WhatsApp'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Mensajes de confirmación o error + Botón Google Calendar */}
                 {feedback.text && (
                   <div
                     style={{
-                      padding: '16px 20px',
+                      padding: '20px',
                       marginBottom: '24px',
-                      backgroundColor: feedback.type === 'success' ? '#B8A36E' : '#2A1215',
+                      backgroundColor: feedback.type === 'success' ? '#1E1E1E' : '#2A1215',
                       border:
                         feedback.type === 'success'
                           ? '1px solid #B8A36E'
                           : '1px solid #8B2635',
                       color: '#FFFFFF',
-                      fontWeight: 600,
                       textAlign: 'center',
                     }}
                   >
-                    {feedback.text}
+                    <p style={{ fontWeight: 700, marginBottom: feedback.calendarUrl ? '14px' : '0' }}>
+                      {feedback.text}
+                    </p>
+                    {feedback.calendarUrl && (
+                      <a
+                        href={feedback.calendarUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn-primary"
+                      >
+                        Añadir a mi Google Calendar
+                      </a>
+                    )}
                   </div>
                 )}
 
@@ -683,7 +849,7 @@ export default function BarberShopPage() {
                   {/* PASO 4: TELÉFONO OBLIGATORIO */}
                   <div style={{ marginBottom: '28px' }}>
                     <label htmlFor="clientPhone" className="booking-step-label">
-                      4. Tu número de teléfono (Obligatorio) *
+                      4. Tu número de teléfono (Obligatorio para aviso por WhatsApp) *
                     </label>
                     <input
                       id="clientPhone"
@@ -746,6 +912,11 @@ export default function BarberShopPage() {
                           hour: '2-digit',
                           minute: '2-digit',
                         });
+                        const calLink = buildGoogleCalendarUrl({
+                          serviceName: appt.services?.name || 'Barbería',
+                          startTime: appt.start_time,
+                          endTime: appt.end_time,
+                        });
                         return (
                           <div
                             key={appt.id}
@@ -768,13 +939,24 @@ export default function BarberShopPage() {
                                 {formattedDate} · Tel: {appt.client_phone}
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleCancelAppointment(appt.id)}
-                              className="btn-outline"
-                            >
-                              Cancelar
-                            </button>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                              <a
+                                href={calLink}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="btn-primary"
+                                style={{ padding: '12px 18px' }}
+                              >
+                                Google Calendar
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelAppointment(appt.id)}
+                                className="btn-outline"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -791,7 +973,6 @@ export default function BarberShopPage() {
       <footer id="contacto" className="section-black" style={{ borderTop: '1px solid #2A2A2A' }}>
         <div className="container-heritage">
           <div className="footer-stack">
-            {/* Emblema tipográfico simétrico */}
             <div style={{ display: 'inline-block', margin: '0 auto' }}>
               <div
                 style={{
@@ -835,7 +1016,6 @@ export default function BarberShopPage() {
               personalizada en cada cita.
             </p>
 
-            {/* Tabla de horario */}
             <div className="schedule-grid">
               <span style={{ fontWeight: 700, textTransform: 'uppercase', color: '#FFFFFF' }}>
                 Lunes - Jueves
@@ -858,7 +1038,6 @@ export default function BarberShopPage() {
               <span style={{ color: '#CCCCCC' }}>Cerrado</span>
             </div>
 
-            {/* Ubicación y canales */}
             <h2 className="section-h2" style={{ marginBottom: '12px' }}>
               Ubicación y Contacto
             </h2>
@@ -870,7 +1049,6 @@ export default function BarberShopPage() {
               {BARBER_CONFIG.phoneDisplay}
             </p>
 
-            {/* Fila de iconos sociales */}
             <div
               style={{
                 display: 'flex',
@@ -894,7 +1072,6 @@ export default function BarberShopPage() {
               </a>
             </div>
 
-            {/* Bloque rápido WhatsApp */}
             <div
               style={{
                 borderTop: '1px solid #2A2A2A',
