@@ -379,19 +379,26 @@ export async function GET(req) {
 
     const nowIso = new Date().toISOString();
 
+    // Archivar automáticamente citas cuya hora de fin ya pasó para eliminarlas de los paneles
+    await dbClient
+      .from('appointments')
+      .update({ status: 'completed' })
+      .eq('status', 'confirmed')
+      .lte('end_time', nowIso);
+
     const [{ data: upcoming }, { data: clientCancelled }] = await Promise.all([
       dbClient
         .from('appointments')
         .select('*, services(name, price, duration_minutes)')
         .eq('status', 'confirmed')
-        .gte('start_time', nowIso)
+        .gt('end_time', nowIso)
         .order('start_time', { ascending: true }),
       dbClient
         .from('appointments')
         .select('*, services(name, price, duration_minutes)')
         .eq('status', 'cancelled')
         .eq('cancelled_by', 'client')
-        .gte('start_time', nowIso)
+        .gt('end_time', nowIso)
         .order('start_time', { ascending: true }),
     ]);
 
@@ -525,7 +532,6 @@ export async function POST(req) {
     );
   }
 
-  // Crear evento en tu Google Calendar y guardar su ID
   const { eventId: googleEventId } = await createGoogleCalendarEvent({
     serviceName: service.name,
     clientName,
@@ -596,7 +602,7 @@ export async function PATCH(req) {
       .select('*, services(name, price, duration_minutes)')
       .eq('status', 'confirmed')
       .is('google_event_id', null)
-      .gte('start_time', nowIso)
+      .gt('end_time', nowIso)
       .order('start_time', { ascending: true });
 
     if (fetchErr) {
@@ -647,7 +653,7 @@ export async function PATCH(req) {
       .from('appointments')
       .select('*, services(name, price, duration_minutes)')
       .eq('status', 'confirmed')
-      .gte('start_time', nowIso)
+      .gt('end_time', nowIso)
       .order('start_time', { ascending: true });
 
     if (fetchErr) {
