@@ -11,6 +11,7 @@ const BARBER_CONFIG = {
   city: 'Alcalá la Real, Jaén',
   address: 'Alcalá la Real, Jaén (23680)',
   email: 'sergiobarber1207@gmail.com',
+  notificationEmail: 'sergiopalominoledeama@gmail.com',
   adminEmails: ['palominoledesmasergio@gmail.com'],
   phoneDisplay: '+34 644 720 925',
   whatsappNumber: '34644720925',
@@ -823,13 +824,14 @@ export default function BarberShopPage() {
         body: JSON.stringify({ action: 'test_notification' }),
       });
       const data = await res.json();
+      const targetMail = data.sentTo || BARBER_CONFIG.notificationEmail;
       if (!res.ok || !data.ok) {
         setTestNotifBanner(
           `Error enviando correo: ${data.error || 'Revisa BREVO_API_KEY en Vercel'}`
         );
       } else {
         setTestNotifBanner(
-          '¡Enviado! Revisa la bandeja de entrada (o carpeta Spam) de sergiobarbero1207@gmail.com.'
+          `¡Aceptado por Brevo! Correo enviado a ${targetMail}. Revisa también la carpeta Spam o Promociones.`
         );
       }
     } catch {
@@ -1909,7 +1911,10 @@ export default function BarberShopPage() {
                     </span>
                     <p style={{ color: '#CCCCCC', fontSize: '13px' }}>
                       Cada vez que alguien reserve, te llegará un correo automático a{' '}
-                      <strong style={{ color: '#FFFFFF' }}>sergiobarbero1207@gmail.com</strong>.
+                      <strong style={{ color: '#FFFFFF' }}>
+                        {BARBER_CONFIG.notificationEmail}
+                      </strong>
+                      .
                     </p>
                   </div>
                   <button
