@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
 // =========================================================================
@@ -22,22 +22,46 @@ const BARBER_CONFIG = {
     heroFallback:
       'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1800&q=80',
   },
+  // Puedes añadir o quitar fotos dentro de cada lista "photos" cuando quieras:
   gallery: [
     {
       id: 'corte-pelo',
-      src: '/images/corte-pelo.jpg',
-      fallback:
-        'https://images.unsplash.com/photo-1599351431202-1e0f0137899a?auto=format&fit=crop&w=900&q=80',
       title: 'Corte de pelo',
       subtitle: 'Degradado y acabado a medida · 45 min',
+      photos: [
+        {
+          src: '/images/corte-pelo-1.jpg',
+          fallback:
+            'https://images.unsplash.com/photo-1599351431202-1e0f0137899a?auto=format&fit=crop&w=900&q=80',
+        },
+        {
+          src: '/images/corte-pelo-2.jpg',
+          fallback:
+            'https://images.unsplash.com/photo-1622286342621-4bd786c2447c?auto=format&fit=crop&w=900&q=80',
+        },
+        {
+          src: '/images/corte-pelo-3.jpg',
+          fallback:
+            'https://images.unsplash.com/photo-1503951914875-452162b0f3f1?auto=format&fit=crop&w=900&q=80',
+        },
+      ],
     },
     {
       id: 'corte-barba',
-      src: '/images/corte-barba.jpg',
-      fallback:
-        'https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=900&q=80',
       title: 'Corte + Barba',
       subtitle: 'Corte completo y perfilado de barba · 45 min',
+      photos: [
+        {
+          src: '/images/corte-barba-1.jpg',
+          fallback:
+            'https://images.unsplash.com/photo-1621605815971-fbc98d665033?auto=format&fit=crop&w=900&q=80',
+        },
+        {
+          src: '/images/corte-barba-2.jpg',
+          fallback:
+            'https://images.unsplash.com/photo-1534297635766-a262cdcb8ee4?auto=format&fit=crop&w=900&q=80',
+        },
+      ],
     },
   ],
 };
@@ -308,14 +332,21 @@ function isTomorrowMadrid(isoString) {
   return apptMadrid.toDateString() === tomorrowKey;
 }
 
-function SmartPhoto({ src, fallback, alt, className, style }) {
+function SmartPhoto({ src, fallback, alt, className, style, loading = 'eager' }) {
   const [imgSrc, setImgSrc] = useState(src);
+
+  useEffect(() => {
+    setImgSrc(src);
+  }, [src]);
+
   return (
     <img
       src={imgSrc}
       alt={alt}
       className={className}
       style={style}
+      loading={loading}
+      decoding="async"
       onError={() => {
         if (imgSrc !== fallback) setImgSrc(fallback);
       }}
@@ -323,9 +354,254 @@ function SmartPhoto({ src, fallback, alt, className, style }) {
   );
 }
 
+function GalleryCarouselCard({ item, onOpenLightbox }) {
+  const trackRef = useRef(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const photos = item.photos || [];
+  const total = photos.length;
+
+  function goToSlide(targetIdx) {
+    const el = trackRef.current;
+    if (!el || total === 0) return;
+    const wrapped = ((targetIdx % total) + total) % total;
+    el.scrollTo({
+      left: wrapped * el.clientWidth,
+      behavior: 'smooth',
+    });
+    setActiveIndex(wrapped);
+  }
+
+  function handleTrackScroll() {
+    const el = trackRef.current;
+    if (!el || el.clientWidth === 0) return;
+    const idx = Math.round(el.scrollLeft / el.clientWidth);
+    if (idx >= 0 && idx < total && idx !== activeIndex) {
+      setActiveIndex(idx);
+    }
+  }
+
+  return (
+    <div
+      style={{
+        textAlign: 'center',
+        backgroundColor: '#1A1A1A',
+        border: '1px solid #2A2A2A',
+        paddingBottom: '26px',
+      }}
+    >
+      {/* Contenedor deslizable */}
+      <div style={{ position: 'relative', backgroundColor: '#000000' }}>
+        <div
+          ref={trackRef}
+          onScroll={handleTrackScroll}
+          style={{
+            display: 'flex',
+            overflowX: 'auto',
+            scrollSnapType: 'x mandatory',
+            scrollBehavior: 'smooth',
+            WebkitOverflowScrolling: 'touch',
+            scrollbarWidth: 'none',
+            msOverflowStyle: 'none',
+          }}
+        >
+          {photos.map((photo, idx) => (
+            <div
+              key={`${item.id}-${idx}`}
+              onClick={() => onOpenLightbox(item, idx)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') onOpenLightbox(item, idx);
+              }}
+              style={{
+                flex: '0 0 100%',
+                width: '100%',
+                scrollSnapAlign: 'start',
+                cursor: 'pointer',
+              }}
+            >
+              <SmartPhoto
+                src={photo.src}
+                fallback={photo.fallback}
+                alt={`${item.title} ${idx + 1}`}
+                loading={idx === 0 ? 'eager' : 'lazy'}
+                style={{
+                  width: '100%',
+                  aspectRatio: '4 / 5',
+                  maxHeight: '480px',
+                  objectFit: 'cover',
+                  display: 'block',
+                }}
+              />
+            </div>
+          ))}
+        </div>
+
+        {/* Contador superior derecho (ej. 1 / 3) */}
+        {total > 1 && (
+          <div
+            style={{
+              position: 'absolute',
+              top: '12px',
+              right: '12px',
+              backgroundColor: 'rgba(0, 0, 0, 0.72)',
+              border: '1px solid #B8A36E',
+              color: '#FFFFFF',
+              fontSize: '12px',
+              fontWeight: 700,
+              padding: '4px 10px',
+              letterSpacing: '0.06em',
+              pointerEvents: 'none',
+            }}
+          >
+            {activeIndex + 1} / {total}
+          </div>
+        )}
+
+        {/* Flechas izquierda / derecha */}
+        {total > 1 && (
+          <>
+            <button
+              type="button"
+              aria-label="Foto anterior"
+              onClick={(e) => {
+                e.stopPropagation();
+                goToSlide(activeIndex - 1);
+              }}
+              style={{
+                position: 'absolute',
+                left: '10px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                width: '38px',
+                height: '38px',
+                backgroundColor: 'rgba(0, 0, 0, 0.68)',
+                border: '1px solid #B8A36E',
+                color: '#FFFFFF',
+                fontSize: '20px',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              aria-label="Siguiente foto"
+              onClick={(e) => {
+                e.stopPropagation();
+                goToSlide(activeIndex + 1);
+              }}
+              style={{
+                position: 'absolute',
+                right: '10px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                width: '38px',
+                height: '38px',
+                backgroundColor: 'rgba(0, 0, 0, 0.68)',
+                border: '1px solid #B8A36E',
+                color: '#FFFFFF',
+                fontSize: '20px',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              ›
+            </button>
+          </>
+        )}
+
+        {/* Puntos indicadores inferiores */}
+        {total > 1 && (
+          <div
+            style={{
+              position: 'absolute',
+              bottom: '12px',
+              left: 0,
+              right: 0,
+              display: 'flex',
+              justifyContent: 'center',
+              gap: '8px',
+            }}
+          >
+            {photos.map((_, idx) => {
+              const isCurrent = idx === activeIndex;
+              return (
+                <button
+                  key={`dot-${item.id}-${idx}`}
+                  type="button"
+                  aria-label={`Ver foto ${idx + 1}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    goToSlide(idx);
+                  }}
+                  style={{
+                    width: isCurrent ? '22px' : '9px',
+                    height: '9px',
+                    backgroundColor: isCurrent ? '#B8A36E' : 'rgba(255, 255, 255, 0.55)',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                    transition: 'width 0.2s ease',
+                  }}
+                />
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Título y subtítulo */}
+      <h3
+        className="font-heading"
+        style={{
+          fontSize: '24px',
+          fontWeight: 800,
+          color: '#FFFFFF',
+          marginTop: '22px',
+          marginBottom: '6px',
+          paddingLeft: '16px',
+          paddingRight: '16px',
+        }}
+      >
+        {item.title}
+      </h3>
+      <p
+        style={{
+          fontSize: '15px',
+          fontWeight: 700,
+          color: '#B8A36E',
+          paddingLeft: '16px',
+          paddingRight: '16px',
+        }}
+      >
+        {item.subtitle}
+      </p>
+      {total > 1 && (
+        <p
+          style={{
+            fontSize: '12px',
+            color: '#8E8E8E',
+            marginTop: '6px',
+          }}
+        >
+          Desliza hacia los lados para ver {total} trabajos
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function BarberShopPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [lightboxPhoto, setLightboxPhoto] = useState(null);
+  const [lightboxState, setLightboxState] = useState(null);
   const [session, setSession] = useState(null);
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
@@ -1034,7 +1310,6 @@ export default function BarberShopPage() {
     return !isBooked && !isPastToday;
   });
 
-  // Previsualización en tiempo real de los huecos al crear un día extra con o sin descanso
   const previewExtraSlots = generateSlots45Min(extraStartInput, extraEndInput, {
     hasBreak: extraHasBreak,
     breakStart: extraBreakStart,
@@ -1213,83 +1488,34 @@ export default function BarberShopPage() {
         </div>
       </section>
 
-      {/* 3. GALERÍA DE CORTES (#141414) */}
+      {/* 3. GALERÍA DE CORTES DESLIZABLE (#141414) */}
       <section id="galeria" className="section-charcoal">
         <div className="container-heritage">
           <div className="section-header-center">
             <h2 className="section-h2">Galería de Cortes</h2>
             <p className="section-subtitle">
-              Algunos de nuestros trabajos reales. Pulsa en cualquier foto para verla en grande.
+              Desliza hacia los lados en cada estilo para ver varios cortes o pulsa una foto para ampliarla.
             </p>
           </div>
 
           <div className="option-grid-2" style={{ gap: '32px' }}>
             {BARBER_CONFIG.gallery.map((item) => (
-              <div
+              <GalleryCarouselCard
                 key={item.id}
-                onClick={() => setLightboxPhoto(item)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') setLightboxPhoto(item);
-                }}
-                style={{
-                  cursor: 'pointer',
-                  textAlign: 'center',
-                  backgroundColor: '#1A1A1A',
-                  border: '1px solid #2A2A2A',
-                  paddingBottom: '28px',
-                }}
-              >
-                <div style={{ overflow: 'hidden', backgroundColor: '#000000' }}>
-                  <SmartPhoto
-                    src={item.src}
-                    fallback={item.fallback}
-                    alt={item.title}
-                    style={{
-                      width: '100%',
-                      aspectRatio: '4 / 5',
-                      maxHeight: '500px',
-                      objectFit: 'cover',
-                      display: 'block',
-                    }}
-                  />
-                </div>
-                <h3
-                  className="font-heading"
-                  style={{
-                    fontSize: '24px',
-                    fontWeight: 800,
-                    color: '#FFFFFF',
-                    marginTop: '24px',
-                    marginBottom: '8px',
-                    paddingLeft: '16px',
-                    paddingRight: '16px',
-                  }}
-                >
-                  {item.title}
-                </h3>
-                <p
-                  style={{
-                    fontSize: '15px',
-                    fontWeight: 700,
-                    color: '#B8A36E',
-                    paddingLeft: '16px',
-                    paddingRight: '16px',
-                  }}
-                >
-                  {item.subtitle}
-                </p>
-              </div>
+                item={item}
+                onOpenLightbox={(galleryItem, idx) =>
+                  setLightboxState({ item: galleryItem, index: idx })
+                }
+              />
             ))}
           </div>
         </div>
       </section>
 
-      {/* VISOR AMPLIADO DE FOTO DE GALERÍA */}
-      {lightboxPhoto && (
+      {/* VISOR AMPLIADO DE FOTO DE GALERÍA CON NAVEGACIÓN */}
+      {lightboxState && (
         <div
-          onClick={() => setLightboxPhoto(null)}
+          onClick={() => setLightboxState(null)}
           style={{
             position: 'fixed',
             inset: 0,
@@ -1301,64 +1527,130 @@ export default function BarberShopPage() {
             padding: '20px',
           }}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              maxWidth: '540px',
-              width: '100%',
-              backgroundColor: '#141414',
-              border: '1px solid #B8A36E',
-              padding: '16px',
-              textAlign: 'center',
-            }}
-          >
-            <SmartPhoto
-              src={lightboxPhoto.src}
-              fallback={lightboxPhoto.fallback}
-              alt={lightboxPhoto.title}
-              style={{
-                width: '100%',
-                maxHeight: '72vh',
-                objectFit: 'contain',
-                display: 'block',
-                margin: '0 auto',
-                backgroundColor: '#000000',
-              }}
-            />
-            <h3
-              className="font-heading"
-              style={{
-                fontSize: '22px',
-                fontWeight: 800,
-                color: '#FFFFFF',
-                marginTop: '16px',
-                marginBottom: '4px',
-              }}
-            >
-              {lightboxPhoto.title}
-            </h3>
-            <p style={{ fontSize: '14px', fontWeight: 700, color: '#B8A36E', marginBottom: '16px' }}>
-              {lightboxPhoto.subtitle}
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
-              <a
-                href="#reservar"
-                onClick={() => setLightboxPhoto(null)}
-                className="btn-primary"
-                style={{ padding: '12px 20px' }}
+          {(() => {
+            const { item, index } = lightboxState;
+            const total = item.photos.length;
+            const currentPhoto = item.photos[index] || item.photos[0];
+            return (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  maxWidth: '540px',
+                  width: '100%',
+                  backgroundColor: '#141414',
+                  border: '1px solid #B8A36E',
+                  padding: '16px',
+                  textAlign: 'center',
+                }}
               >
-                Pedir Cita
-              </a>
-              <button
-                type="button"
-                onClick={() => setLightboxPhoto(null)}
-                className="btn-outline"
-                style={{ padding: '12px 20px' }}
-              >
-                Cerrar
-              </button>
-            </div>
-          </div>
+                <div style={{ position: 'relative', backgroundColor: '#000000' }}>
+                  <SmartPhoto
+                    src={currentPhoto.src}
+                    fallback={currentPhoto.fallback}
+                    alt={`${item.title} ${index + 1}`}
+                    style={{
+                      width: '100%',
+                      maxHeight: '70vh',
+                      objectFit: 'contain',
+                      display: 'block',
+                      margin: '0 auto',
+                    }}
+                  />
+
+                  {total > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label="Anterior"
+                        onClick={() =>
+                          setLightboxState({
+                            item,
+                            index: (index - 1 + total) % total,
+                          })
+                        }
+                        style={{
+                          position: 'absolute',
+                          left: '10px',
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          width: '40px',
+                          height: '40px',
+                          backgroundColor: 'rgba(0, 0, 0, 0.75)',
+                          border: '1px solid #B8A36E',
+                          color: '#FFFFFF',
+                          fontSize: '22px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ‹
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Siguiente"
+                        onClick={() =>
+                          setLightboxState({
+                            item,
+                            index: (index + 1) % total,
+                          })
+                        }
+                        style={{
+                          position: 'absolute',
+                          right: '10px',
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          width: '40px',
+                          height: '40px',
+                          backgroundColor: 'rgba(0, 0, 0, 0.75)',
+                          border: '1px solid #B8A36E',
+                          color: '#FFFFFF',
+                          fontSize: '22px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        ›
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <h3
+                  className="font-heading"
+                  style={{
+                    fontSize: '22px',
+                    fontWeight: 800,
+                    color: '#FFFFFF',
+                    marginTop: '16px',
+                    marginBottom: '4px',
+                  }}
+                >
+                  {item.title} ({index + 1}/{total})
+                </h3>
+                <p style={{ fontSize: '14px', fontWeight: 700, color: '#B8A36E', marginBottom: '16px' }}>
+                  {item.subtitle}
+                </p>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                  <a
+                    href="#reservar"
+                    onClick={() => setLightboxState(null)}
+                    className="btn-primary"
+                    style={{ padding: '12px 20px' }}
+                  >
+                    Pedir Cita
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setLightboxState(null)}
+                    className="btn-outline"
+                    style={{ padding: '12px 20px' }}
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1919,7 +2211,7 @@ export default function BarberShopPage() {
                       })}
                     </div>
 
-                    {/* B) Habilitar un día extra puntual (con apartado de descanso ANTES de crear el día) */}
+                    {/* B) Habilitar un día extra puntual */}
                     <div
                       style={{
                         borderTop: '1px solid #2A2A2A',
@@ -1941,7 +2233,6 @@ export default function BarberShopPage() {
                           gap: '14px',
                         }}
                       >
-                        {/* 1. Fecha y horario general del día extra */}
                         <div
                           style={{
                             display: 'flex',
@@ -1976,7 +2267,6 @@ export default function BarberShopPage() {
                           />
                         </div>
 
-                        {/* 2. APARTADO DE DESCANSO ANTES DE CREAR EL DÍA */}
                         <div
                           style={{
                             backgroundColor: '#141414',
@@ -2039,7 +2329,6 @@ export default function BarberShopPage() {
                             </div>
                           )}
 
-                          {/* Vista previa de los turnos resultantes antes de crear el día */}
                           <div style={{ fontSize: '12px', color: '#B8A36E', marginTop: '10px' }}>
                             {previewExtraSlots.length > 0
                               ? `Vista previa (${previewExtraSlots.length} citas de 45 min): ${previewExtraSlots.join(', ')}`
@@ -2047,7 +2336,6 @@ export default function BarberShopPage() {
                           </div>
                         </div>
 
-                        {/* 3. Botón para añadir el día extra */}
                         <div>
                           <button
                             type="button"
@@ -2114,7 +2402,7 @@ export default function BarberShopPage() {
                       </div>
                     </div>
 
-                    {/* D) Lista de excepciones activas (días extra y días cancelados) */}
+                    {/* D) Lista de excepciones activas */}
                     {dateOverrides.length > 0 && (
                       <div
                         style={{
@@ -2219,7 +2507,7 @@ export default function BarberShopPage() {
                 )}
               </div>
 
-              {/* 5. VISOR DETALLADO DEL DÍA (HUECOS LIBRES + CLIENTES RESERVADOS CON SUS BOTONES) */}
+              {/* 5. VISOR DETALLADO DEL DÍA */}
               <div
                 style={{
                   backgroundColor: '#141414',
@@ -2278,7 +2566,6 @@ export default function BarberShopPage() {
                   )}
                 </div>
 
-                {/* Selector de días */}
                 {openDays.length === 0 ? (
                   <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
                     No hay días abiertos próximos. Abre el desplegable de arriba para activar días o quitar cancelaciones.
@@ -2310,7 +2597,6 @@ export default function BarberShopPage() {
                   </div>
                 )}
 
-                {/* Listado hora a hora del día seleccionado */}
                 {selectedDay && (
                   <div>
                     <div
@@ -2478,7 +2764,7 @@ export default function BarberShopPage() {
                 )}
               </div>
 
-              {/* 6. FORMULARIO PARA REPROGRAMAR CITA DE UN CLIENTE A CUALQUIER DÍA Y HORA */}
+              {/* 6. FORMULARIO PARA REPROGRAMAR CITA */}
               {reschedulingAppt && (
                 <form
                   id="reschedule-editor"
