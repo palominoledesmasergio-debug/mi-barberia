@@ -32,6 +32,34 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
+const DISMISSED_CANCELLATIONS_KEY = 'sergio_barber_dismissed_cancellations';
+
+function getDismissedCancellationIds() {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_CANCELLATIONS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function addDismissedCancellationId(appointmentId) {
+  if (typeof window === 'undefined' || !appointmentId) return;
+  try {
+    const current = getDismissedCancellationIds();
+    if (!current.includes(appointmentId)) {
+      window.localStorage.setItem(
+        DISMISSED_CANCELLATIONS_KEY,
+        JSON.stringify([...current, appointmentId])
+      );
+    }
+  } catch {
+    // Ignorar si el navegador bloquea localStorage
+  }
+}
+
 const DEFAULT_WEEKLY_SCHEDULE = {
   '1': { enabled: false, start: '16:15', end: '20:00', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
   '2': { enabled: false, start: '16:15', end: '20:00', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
@@ -420,12 +448,32 @@ export default function BarberShopPage() {
       .gte('start_time', nowIso)
       .order('start_time', { ascending: true });
 
+    const dismissedIds = getDismissedCancellationIds();
     const visibleList = (data || []).filter(
       (item) =>
         item.status === 'confirmed' ||
-        (item.status === 'cancelled' && item.cancelled_by === 'barber')
+        (item.status === 'cancelled' &&
+          item.cancelled_by === 'barber' &&
+          !dismissedIds.includes(item.id))
     );
     setUserAppointments(visibleList);
+  }
+
+  async function handleDismissBarberCancellation(appointmentId) {
+    addDismissedCancellationId(appointmentId);
+    setUserAppointments((prev) => prev.filter((item) => item.id !== appointmentId));
+
+    if (session?.user?.id) {
+      try {
+        await supabase
+          .from('appointments')
+          .update({ cancelled_by: 'barber_seen' })
+          .eq('id', appointmentId)
+          .eq('user_id', session.user.id);
+      } catch {
+        // Si RLS bloquea el update, ya queda oculto en localStorage
+      }
+    }
   }
 
   async function loadAdminDashboard(accessToken) {
@@ -655,7 +703,6 @@ export default function BarberShopPage() {
   async function handleSaveScheduleSettings() {
     if (!session) return;
 
-    // Comprobar que ningún día semanal activado tenga un descanso mal puesto
     for (const d of ORDERED_WEEK_DAYS) {
       const cfg = weeklySchedule[d.key];
       if (cfg?.enabled) {
@@ -2985,17 +3032,27 @@ export default function BarberShopPage() {
                           </div>
 
                           {wasCancelledByBarber ? (
-                            <a
-                              href={`https://wa.me/${BARBER_CONFIG.whatsappNumber}?text=${encodeURIComponent(
-                                `Hola Sergio, he visto que se canceló mi cita del ${formattedDate} a las ${formattedTime}. ¿Qué otro hueco tienes libre?`
-                              )}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="btn-primary"
-                              style={{ padding: '12px 18px' }}
-                            >
-                              Hablar por WhatsApp
-                            </a>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                              <a
+                                href={`https://wa.me/${BARBER_CONFIG.whatsappNumber}?text=${encodeURIComponent(
+                                  `Hola Sergio, he visto que se canceló mi cita del ${formattedDate} a las ${formattedTime}. ¿Qué otro hueco tienes libre?`
+                                )}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="btn-primary"
+                                style={{ padding: '12px 18px' }}
+                              >
+                                Hablar por WhatsApp
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => handleDismissBarberCancellation(appt.id)}
+                                className="btn-outline"
+                                style={{ padding: '12px 18px' }}
+                              >
+                                Entendido
+                              </button>
+                            </div>
                           ) : (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
                               <a
