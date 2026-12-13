@@ -11,6 +11,7 @@ const BARBER_INFO = {
   brandName: 'SERGIO BARBER',
   address: 'Alcalá la Real, Jaén (23680)',
   mainEmail: 'palominoledesmasergio@gmail.com',
+  notificationEmail: 'sergiobarbero1207@gmail.com',
   senderEmail: 'sergiobarber1207@gmail.com',
   whatsappNumber: '34644720925',
 };
@@ -363,6 +364,141 @@ async function sendConfirmationEmail({
   }
 }
 
+async function sendBarberBookingNotification({
+  clientName,
+  clientPhone,
+  clientEmail,
+  serviceName,
+  servicePrice,
+  startTime,
+  originUrl,
+}) {
+  const apiKey = process.env.BREVO_API_KEY;
+  const senderEmail = process.env.BREVO_SENDER_EMAIL || BARBER_INFO.senderEmail;
+  const targetEmail = BARBER_INFO.notificationEmail;
+
+  if (!apiKey || !targetEmail) {
+    return false;
+  }
+
+  const dateObj = new Date(startTime);
+  const formattedDate = dateObj.toLocaleDateString('es-ES', {
+    timeZone: 'Europe/Madrid',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+  const capitalDate = formattedDate.charAt(0).toUpperCase() + formattedDate.slice(1);
+  const formattedTime = getMadridHHMM(startTime);
+  const priceText =
+    servicePrice !== undefined && servicePrice !== null
+      ? `${Number(servicePrice).toFixed(2).replace('.', ',')} €`
+      : '';
+
+  const digits = String(clientPhone || '').replace(/\D/g, '');
+  const waPhone = digits.length === 9 ? `34${digits}` : digits;
+  const clientWhatsappUrl = waPhone
+    ? `https://wa.me/${waPhone}?text=${encodeURIComponent(
+        `Hola ${clientName}, soy Sergio. He recibido tu reserva para el ${capitalDate} a las ${formattedTime}. ¡Nos vemos!`
+      )}`
+    : '';
+  const panelUrl = `${originUrl}/#reservar`;
+
+  const htmlContent = `
+    <div style="background-color:#000000;color:#FFFFFF;font-family:Arial,Helvetica,sans-serif;padding:32px 16px;">
+      <div style="max-width:540px;margin:0 auto;background-color:#141414;border:1px solid #B8A36E;padding:32px 24px;">
+        <div style="text-align:center;border-bottom:1px solid #2A2A2A;padding-bottom:20px;margin-bottom:24px;">
+          <p style="color:#B8A36E;font-size:11px;letter-spacing:3px;text-transform:uppercase;margin:0 0 8px 0;">
+            Nueva Cita Reservada
+          </p>
+          <h1 style="color:#FFFFFF;font-size:26px;letter-spacing:2px;margin:0;text-transform:uppercase;">
+            ${BARBER_INFO.brandName}
+          </h1>
+        </div>
+
+        <p style="font-size:15px;color:#CCCCCC;line-height:1.6;margin:0 0 20px 0;">
+          Un cliente acaba de reservar una cita desde la web. Aquí tienes todos sus datos:
+        </p>
+
+        <div style="background-color:#1E1E1E;border:1px solid #2A2A2A;padding:18px;margin-bottom:24px;">
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Cliente:</strong> ${clientName}
+          </p>
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Teléfono:</strong> ${clientPhone}
+          </p>
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Email:</strong> ${clientEmail || 'No indicado'}
+          </p>
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Servicio:</strong> ${serviceName} ${priceText ? `(${priceText})` : ''}
+          </p>
+          <p style="margin:0 0 10px 0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Día:</strong> ${capitalDate}
+          </p>
+          <p style="margin:0;font-size:14px;color:#CCCCCC;">
+            <strong style="color:#B8A36E;">Hora:</strong> ${formattedTime} (45 min)
+          </p>
+        </div>
+
+        <div style="text-align:center;">
+          ${
+            clientWhatsappUrl
+              ? `<a href="${clientWhatsappUrl}" style="display:inline-block;background-color:#B8A36E;color:#FFFFFF;text-decoration:none;font-weight:bold;font-size:13px;padding:14px 20px;text-transform:uppercase;letter-spacing:1px;margin:4px;">
+                  Abrir WhatsApp del Cliente
+                </a>`
+              : ''
+          }
+          <a href="${panelUrl}" style="display:inline-block;background-color:transparent;color:#B8A36E;border:1px solid #B8A36E;text-decoration:none;font-weight:bold;font-size:13px;padding:13px 20px;text-transform:uppercase;letter-spacing:1px;margin:4px;">
+            Ver Panel Barbero
+          </a>
+        </div>
+      </div>
+    </div>
+  `;
+
+  try {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        'api-key': apiKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        sender: {
+          name: BARBER_INFO.brandName,
+          email: senderEmail,
+        },
+        replyTo: {
+          email: clientEmail || BARBER_INFO.mainEmail,
+          name: clientName,
+        },
+        to: [
+          {
+            email: targetEmail,
+            name: 'Sergio Barber',
+          },
+        ],
+        subject: `Nueva cita: ${clientName} · ${capitalDate} a las ${formattedTime}`,
+        htmlContent,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error('Error enviando notificación al barbero con Brevo:', errText);
+      return false;
+    }
+
+    return true;
+  } catch (err) {
+    console.error('Excepción enviando notificación al barbero:', err);
+    return false;
+  }
+}
+
 export async function GET(req) {
   const { searchParams } = new URL(req.url);
   const authHeader = req.headers.get('authorization');
@@ -379,7 +515,6 @@ export async function GET(req) {
 
     const nowIso = new Date().toISOString();
 
-    // Archivar automáticamente citas cuya hora de fin ya pasó para eliminarlas de los paneles
     await dbClient
       .from('appointments')
       .update({ status: 'completed' })
@@ -559,22 +694,34 @@ export async function POST(req) {
   };
 
   const originUrl = new URL(req.url).origin;
-  const emailSent = await sendConfirmationEmail({
-    toEmail: user.email,
-    clientName,
-    serviceName: service.name,
-    servicePrice: service.price,
-    startTime: startTimeIso,
-    endTime: endTimeIso,
-    appointmentId: inserted.id,
-    originUrl,
-    isReminder: false,
-  });
+  const [emailSent, barberNotified] = await Promise.all([
+    sendConfirmationEmail({
+      toEmail: user.email,
+      clientName,
+      serviceName: service.name,
+      servicePrice: service.price,
+      startTime: startTimeIso,
+      endTime: endTimeIso,
+      appointmentId: inserted.id,
+      originUrl,
+      isReminder: false,
+    }),
+    sendBarberBookingNotification({
+      clientName,
+      clientPhone: String(clientPhone).trim(),
+      clientEmail: user.email || '',
+      serviceName: service.name,
+      servicePrice: service.price,
+      startTime: startTimeIso,
+      originUrl,
+    }),
+  ]);
 
   return NextResponse.json(
     {
       appointment: appointmentWithService,
       emailSent,
+      barberNotified,
       calendarSynced: Boolean(googleEventId),
     },
     { status: 201 }
