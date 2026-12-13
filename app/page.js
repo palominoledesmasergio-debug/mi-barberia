@@ -62,35 +62,119 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
-const FRIDAY_SLOTS = ['16:15', '17:00', '17:45', '18:30', '19:15'];
-const SATURDAY_SLOTS = ['10:00', '10:45', '11:30', '12:15', '13:00'];
+const DEFAULT_WEEKLY_SCHEDULE = {
+  '1': { enabled: false, start: '16:15', end: '20:00' },
+  '2': { enabled: false, start: '16:15', end: '20:00' },
+  '3': { enabled: false, start: '16:15', end: '20:00' },
+  '4': { enabled: false, start: '16:15', end: '20:00' },
+  '5': { enabled: true, start: '16:15', end: '20:00' },
+  '6': { enabled: true, start: '10:00', end: '13:45' },
+  '0': { enabled: false, start: '10:00', end: '13:45' },
+};
 
-function getUpcomingOpenDays() {
+const ORDERED_WEEK_DAYS = [
+  { key: '1', name: 'Lunes' },
+  { key: '2', name: 'Martes' },
+  { key: '3', name: 'Miércoles' },
+  { key: '4', name: 'Jueves' },
+  { key: '5', name: 'Viernes' },
+  { key: '6', name: 'Sábado' },
+  { key: '0', name: 'Domingo' },
+];
+
+function timeToMinutes(hhmm) {
+  const [h, m] = (hhmm || '00:00').split(':').map(Number);
+  return h * 60 + m;
+}
+
+function minutesToTime(totalMins) {
+  const h = String(Math.floor(totalMins / 60)).padStart(2, '0');
+  const m = String(totalMins % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
+// Genera exactamente las citas de 45 minutos que caben entre inicio y fin
+function generateSlots45Min(startStr, endStr) {
+  const start = timeToMinutes(startStr);
+  const end = timeToMinutes(endStr);
+  if (Number.isNaN(start) || Number.isNaN(end) || end - start < 45) return [];
+  const slots = [];
+  for (let cursor = start; cursor + 45 <= end; cursor += 45) {
+    slots.push(minutesToTime(cursor));
+  }
+  return slots;
+}
+
+function getTodayIsoMadrid() {
+  const madridNow = new Date(
+    new Date().toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
+  );
+  const yyyy = madridNow.getFullYear();
+  const mm = String(madridNow.getMonth() + 1).padStart(2, '0');
+  const dd = String(madridNow.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getCurrentMinutesMadrid() {
+  const madridNow = new Date(
+    new Date().toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
+  );
+  return madridNow.getHours() * 60 + madridNow.getMinutes();
+}
+
+// Calcula dinámicamente los próximos días abiertos combinando horario semanal + días extra
+function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
   const days = [];
+  const overridesMap = new Map();
+  (dateOverrides || []).forEach((ov) => {
+    if (ov && ov.date) overridesMap.set(ov.date, ov);
+  });
+
   const cursor = new Date();
   cursor.setHours(12, 0, 0, 0);
 
-  while (days.length < 8) {
-    const dow = cursor.getDay();
-    if (dow === 5 || dow === 6) {
-      const yyyy = cursor.getFullYear();
-      const mm = String(cursor.getMonth() + 1).padStart(2, '0');
-      const dd = String(cursor.getDate()).padStart(2, '0');
-      const isoDate = `${yyyy}-${mm}-${dd}`;
-      const label = cursor.toLocaleDateString('es-ES', {
-        weekday: 'long',
-        day: 'numeric',
-        month: 'short',
-      });
-      days.push({
-        isoDate,
-        label: label.charAt(0).toUpperCase() + label.slice(1),
-        hoursLabel: dow === 5 ? '16:15 – 20:00' : '10:00 – 13:45',
-        slots: dow === 5 ? FRIDAY_SLOTS : SATURDAY_SLOTS,
-      });
+  // Revisamos los próximos 30 días
+  for (let i = 0; i < 30 && days.length < 12; i += 1) {
+    const yyyy = cursor.getFullYear();
+    const mm = String(cursor.getMonth() + 1).padStart(2, '0');
+    const dd = String(cursor.getDate()).padStart(2, '0');
+    const isoDate = `${yyyy}-${mm}-${dd}`;
+    const dowKey = String(cursor.getDay());
+
+    const override = overridesMap.get(isoDate);
+    const rule = override
+      ? {
+          enabled: override.enabled !== false,
+          start: override.start,
+          end: override.end,
+          isExtra: true,
+        }
+      : {
+          ...(weeklySchedule?.[dowKey] || { enabled: false, start: '16:15', end: '20:00' }),
+          isExtra: false,
+        };
+
+    if (rule.enabled) {
+      const slots = generateSlots45Min(rule.start, rule.end);
+      if (slots.length > 0) {
+        const label = cursor.toLocaleDateString('es-ES', {
+          weekday: 'long',
+          day: 'numeric',
+          month: 'short',
+        });
+        days.push({
+          isoDate,
+          label: label.charAt(0).toUpperCase() + label.slice(1),
+          hoursLabel: `${rule.start} – ${rule.end}`,
+          slots,
+          isExtra: rule.isExtra,
+        });
+      }
     }
+
     cursor.setDate(cursor.getDate() + 1);
   }
+
   return days;
 }
 
@@ -114,7 +198,6 @@ function buildGoogleCalendarUrl({ serviceName, startTime, endTime }) {
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
 
-// Genera y abre el evento .ics compatible con Apple Calendar (iPhone / Mac)
 function downloadAppleCalendarEvent({ appointmentId, serviceName, startTime, endTime }) {
   const formatUtc = (iso) =>
     new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
@@ -199,8 +282,17 @@ export default function BarberShopPage() {
   const [session, setSession] = useState(null);
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
-  const [openDays] = useState(() => getUpcomingOpenDays());
-  const [selectedDay, setSelectedDay] = useState(() => getUpcomingOpenDays()[0]);
+
+  // Configuración dinámica de horarios (semanal + días extra)
+  const [weeklySchedule, setWeeklySchedule] = useState(DEFAULT_WEEKLY_SCHEDULE);
+  const [dateOverrides, setDateOverrides] = useState([]);
+  const [openDays, setOpenDays] = useState(() =>
+    buildUpcomingOpenDays(DEFAULT_WEEKLY_SCHEDULE, [])
+  );
+  const [selectedDay, setSelectedDay] = useState(() =>
+    buildUpcomingOpenDays(DEFAULT_WEEKLY_SCHEDULE, [])[0] || null
+  );
+
   const [bookedSlots, setBookedSlots] = useState([]);
   const [selectedTime, setSelectedTime] = useState('');
   const [clientPhone, setClientPhone] = useState('');
@@ -211,6 +303,21 @@ export default function BarberShopPage() {
   const [adminUpcoming, setAdminUpcoming] = useState([]);
   const [adminClientCancelled, setAdminClientCancelled] = useState([]);
   const [barberCancelledToNotify, setBarberCancelledToNotify] = useState([]);
+
+  // Estado para cambiar/reprogramar cita a un cliente (cualquier día y hora)
+  const [reschedulingAppt, setReschedulingAppt] = useState(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleLoading, setRescheduleLoading] = useState(false);
+  const [rescheduledToNotify, setRescheduledToNotify] = useState([]);
+
+  // Estado del desplegable de horarios en el Panel de Barbero
+  const [scheduleDropdownOpen, setScheduleDropdownOpen] = useState(false);
+  const [extraDateInput, setExtraDateInput] = useState('');
+  const [extraStartInput, setExtraStartInput] = useState('16:15');
+  const [extraEndInput, setExtraEndInput] = useState('20:00');
+  const [savingSchedule, setSavingSchedule] = useState(false);
+  const [scheduleSavedMsg, setScheduleSavedMsg] = useState('');
 
   const [loadingBooking, setLoadingBooking] = useState(false);
   const [feedback, setFeedback] = useState({
@@ -229,6 +336,7 @@ export default function BarberShopPage() {
           .includes(session.user.email.toLowerCase())
     );
 
+  // Cargar sesión, servicios y horarios dinámicos
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
@@ -262,6 +370,22 @@ export default function BarberShopPage() {
           setSelectedServiceId(data[0].id);
         }
       });
+
+    fetch('/api/schedule')
+      .then((res) => res.json())
+      .then((data) => {
+        const w = data.weekly_schedule || DEFAULT_WEEKLY_SCHEDULE;
+        const todayIso = getTodayIsoMadrid();
+        const o = (data.date_overrides || []).filter((item) => item.date >= todayIso);
+        setWeeklySchedule(w);
+        setDateOverrides(o);
+        const computed = buildUpcomingOpenDays(w, o);
+        setOpenDays(computed);
+        if (computed.length > 0) {
+          setSelectedDay(computed[0]);
+        }
+      })
+      .catch(() => {});
 
     return () => listener.subscription.unsubscribe();
   }, []);
@@ -316,6 +440,163 @@ export default function BarberShopPage() {
       }
     } catch {
       // No es admin
+    }
+  }
+
+  // Abrir editor de cambio de cita (cualquier fecha/hora, incluso fuera de horario fijo)
+  function openRescheduleEditor(appt) {
+    const dObj = new Date(appt.start_time);
+    const madridProbe = new Date(
+      dObj.toLocaleString('en-US', { timeZone: 'Europe/Madrid' })
+    );
+    const yyyy = madridProbe.getFullYear();
+    const mm = String(madridProbe.getMonth() + 1).padStart(2, '0');
+    const dd = String(madridProbe.getDate()).padStart(2, '0');
+    const hh = String(madridProbe.getHours()).padStart(2, '0');
+    const min = String(madridProbe.getMinutes()).padStart(2, '0');
+
+    setReschedulingAppt(appt);
+    setRescheduleDate(`${yyyy}-${mm}-${dd}`);
+    setRescheduleTime(`${hh}:${min}`);
+  }
+
+  async function handleConfirmReschedule(e) {
+    e.preventDefault();
+    if (!session || !reschedulingAppt || !rescheduleDate || !rescheduleTime) return;
+
+    setRescheduleLoading(true);
+    try {
+      const res = await fetch('/api/book', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          action: 'reschedule',
+          appointmentId: reschedulingAppt.id,
+          newDate: rescheduleDate,
+          newTime: rescheduleTime,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        alert(data.error || 'No se pudo cambiar la cita.');
+      } else {
+        if (data.appointment) {
+          setRescheduledToNotify((prev) => [data.appointment, ...prev]);
+        }
+        setReschedulingAppt(null);
+        loadAdminDashboard(session.access_token);
+        loadUserAppointments(session.user.id);
+        if (selectedDay) refreshBookedSlots(selectedDay.isoDate);
+      }
+    } catch {
+      alert('Error de conexión al cambiar la cita.');
+    } finally {
+      setRescheduleLoading(false);
+    }
+  }
+
+  function handleNotifyClientOfReschedule(appt) {
+    const newDateObj = new Date(appt.start_time);
+    const newDayText = newDateObj.toLocaleDateString('es-ES', {
+      timeZone: 'Europe/Madrid',
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    });
+    const newTimeText = newDateObj.toLocaleTimeString('es-ES', {
+      timeZone: 'Europe/Madrid',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+
+    const msg = `Hola ${appt.client_name}, he actualizado tu cita en ${BARBER_CONFIG.brandName} (${appt.services?.name || 'Barbería'}) al ${newDayText} a las ${newTimeText}. ¡Confírmame por aquí si te viene bien!`;
+    const waUrl = `https://wa.me/${formatWaPhone(appt.client_phone)}?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  }
+
+  // Guardar horarios semanales y días extra
+  function handleToggleWeekDay(dayKey) {
+    setWeeklySchedule((prev) => ({
+      ...prev,
+      [dayKey]: {
+        ...prev[dayKey],
+        enabled: !prev[dayKey]?.enabled,
+      },
+    }));
+  }
+
+  function handleChangeWeekDayTime(dayKey, field, value) {
+    setWeeklySchedule((prev) => ({
+      ...prev,
+      [dayKey]: {
+        ...prev[dayKey],
+        [field]: value,
+      },
+    }));
+  }
+
+  function handleAddExtraDay() {
+    if (!extraDateInput || !extraStartInput || !extraEndInput) return;
+    const slots = generateSlots45Min(extraStartInput, extraEndInput);
+    if (slots.length === 0) {
+      alert('Entre la hora de inicio y fin debe caber al menos una cita de 45 minutos.');
+      return;
+    }
+
+    setDateOverrides((prev) => {
+      const filtered = prev.filter((item) => item.date !== extraDateInput);
+      return [
+        ...filtered,
+        {
+          date: extraDateInput,
+          enabled: true,
+          start: extraStartInput,
+          end: extraEndInput,
+        },
+      ].sort((a, b) => a.date.localeCompare(b.date));
+    });
+    setExtraDateInput('');
+  }
+
+  function handleRemoveExtraDay(dateStr) {
+    setDateOverrides((prev) => prev.filter((item) => item.date !== dateStr));
+  }
+
+  async function handleSaveScheduleSettings() {
+    if (!session) return;
+    setSavingSchedule(true);
+    setScheduleSavedMsg('');
+    try {
+      const res = await fetch('/api/schedule', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({
+          weekly_schedule: weeklySchedule,
+          date_overrides: dateOverrides,
+        }),
+      });
+      if (res.ok) {
+        const updatedOpenDays = buildUpcomingOpenDays(weeklySchedule, dateOverrides);
+        setOpenDays(updatedOpenDays);
+        if (updatedOpenDays.length > 0) {
+          setSelectedDay(updatedOpenDays[0]);
+        }
+        setScheduleSavedMsg('Horarios guardados y aplicados a la web al instante.');
+        setTimeout(() => setScheduleSavedMsg(''), 4000);
+      } else {
+        alert('No se pudieron guardar los horarios.');
+      }
+    } catch {
+      alert('Error de conexión al guardar horarios.');
+    } finally {
+      setSavingSchedule(false);
     }
   }
 
@@ -547,6 +828,9 @@ export default function BarberShopPage() {
     }
   }
 
+  const todayIsoMadrid = getTodayIsoMadrid();
+  const currentMinutesMadrid = getCurrentMinutesMadrid();
+
   return (
     <div>
       {/* 1. TOP NAVIGATION (#000000, height 80px) */}
@@ -679,7 +963,7 @@ export default function BarberShopPage() {
               marginBottom: '12px',
             }}
           >
-            {BARBER_CONFIG.city} · Viernes y Sábados
+            {BARBER_CONFIG.city} · Cita Previa Online
           </p>
           <h1
             className="font-heading"
@@ -774,7 +1058,7 @@ export default function BarberShopPage() {
           <div className="section-header-center">
             <h2 className="section-h2">Galería del salón y estilos</h2>
             <p className="section-subtitle">
-              Echa un vistazo a nuestros cortes y al espacio donde trabajamos cada fin de semana.
+              Echa un vistazo a nuestros cortes y al espacio donde trabajamos cada semana.
             </p>
           </div>
 
@@ -807,8 +1091,8 @@ export default function BarberShopPage() {
               {isAdmin ? 'Panel de Gestión & Reservas' : 'Reserva tu cita online'}
             </h2>
             <p className="section-subtitle">
-              Viernes de 16:15 a 20:00 · Sábados de 10:00 a 13:45. Elige tu servicio,
-              indica tu número de teléfono y guarda la cita en tu calendario de Google o Apple.
+              Elige tu servicio, selecciona día y hora libre (45 min por cita), indica tu
+              teléfono móvil y guarda la cita en tu calendario de Google o Apple.
             </p>
           </div>
 
@@ -871,7 +1155,9 @@ export default function BarberShopPage() {
                   </button>
                 </div>
 
-                {/* PANEL EXCLUSIVO DEL BARBERO */}
+                {/* =========================================================
+                    PANEL EXCLUSIVO DEL BARBERO
+                   ========================================================= */}
                 {isAdmin && (
                   <div
                     style={{
@@ -962,7 +1248,81 @@ export default function BarberShopPage() {
                       </div>
                     )}
 
-                    {/* 2. AVISO PENDIENTE TRAS CANCELAR TÚ A UN CLIENTE */}
+                    {/* 2. AVISO PENDIENTE TRAS CAMBIAR TÚ UNA CITA A UN CLIENTE */}
+                    {rescheduledToNotify.length > 0 && (
+                      <div
+                        style={{
+                          backgroundColor: '#1E1E1E',
+                          border: '1px solid #B8A36E',
+                          padding: '18px',
+                          marginBottom: '24px',
+                        }}
+                      >
+                        <span className="booking-step-label" style={{ marginBottom: '10px' }}>
+                          Cita reprogramada · Avisa al cliente por WhatsApp del nuevo horario
+                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {rescheduledToNotify.map((appt) => {
+                            const dObj = new Date(appt.start_time);
+                            const dStr = dObj.toLocaleDateString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              weekday: 'long',
+                              day: 'numeric',
+                              month: 'short',
+                            });
+                            const tStr = dObj.toLocaleTimeString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            });
+                            return (
+                              <div
+                                key={appt.id}
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                }}
+                              >
+                                <span style={{ color: '#FFFFFF', fontSize: '14px' }}>
+                                  <strong>{appt.client_name}</strong> movido al{' '}
+                                  <span style={{ color: '#B8A36E', fontWeight: 700 }}>
+                                    {dStr} · {tStr}
+                                  </span>{' '}
+                                  · Tel: {appt.client_phone}
+                                </span>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNotifyClientOfReschedule(appt)}
+                                    className="btn-primary"
+                                    style={{ padding: '10px 16px' }}
+                                  >
+                                    Avisar por WhatsApp
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRescheduledToNotify((prev) =>
+                                        prev.filter((item) => item.id !== appt.id)
+                                      )
+                                    }
+                                    className="btn-outline"
+                                    style={{ padding: '10px 14px' }}
+                                  >
+                                    Cerrar
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 3. AVISO PENDIENTE TRAS CANCELAR TÚ A UN CLIENTE */}
                     {barberCancelledToNotify.length > 0 && (
                       <div
                         style={{
@@ -1033,7 +1393,364 @@ export default function BarberShopPage() {
                       </div>
                     )}
 
-                    {/* 3. LISTA COMPLETA DE CLIENTES RESERVADOS */}
+                    {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS Y AÑADIR DÍAS EXTRA (CITAS 45 MIN) */}
+                    <div
+                      style={{
+                        border: '1px solid #2A2A2A',
+                        backgroundColor: '#1E1E1E',
+                        marginBottom: '28px',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setScheduleDropdownOpen(!scheduleDropdownOpen)}
+                        style={{
+                          width: '100%',
+                          backgroundColor: 'transparent',
+                          border: 'none',
+                          color: '#FFFFFF',
+                          padding: '16px 18px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span
+                          className="font-heading"
+                          style={{
+                            fontSize: '13px',
+                            fontWeight: 700,
+                            letterSpacing: '0.08em',
+                            textTransform: 'uppercase',
+                            color: '#B8A36E',
+                          }}
+                        >
+                          Configurar Horarios y Días Extra (Citas de 45 min)
+                        </span>
+                        <span style={{ color: '#B8A36E', fontWeight: 700, fontSize: '16px' }}>
+                          {scheduleDropdownOpen ? '▲ Cerrar' : '▼ Abrir'}
+                        </span>
+                      </button>
+
+                      {scheduleDropdownOpen && (
+                        <div
+                          style={{
+                            borderTop: '1px solid #2A2A2A',
+                            padding: '20px 18px',
+                            backgroundColor: '#141414',
+                          }}
+                        >
+                          <p style={{ color: '#CCCCCC', fontSize: '13px', marginBottom: '18px' }}>
+                            Activa o desactiva cada día de la semana y ajusta las horas de inicio y
+                            fin. La web calculará automáticamente todos los huecos de{' '}
+                            <strong style={{ color: '#FFFFFF' }}>45 minutos</strong> que quepan.
+                          </p>
+
+                          {/* Horario semanal */}
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: '10px',
+                              marginBottom: '24px',
+                            }}
+                          >
+                            {ORDERED_WEEK_DAYS.map((dayObj) => {
+                              const cfg = weeklySchedule[dayObj.key] || {
+                                enabled: false,
+                                start: '16:15',
+                                end: '20:00',
+                              };
+                              const generated = cfg.enabled
+                                ? generateSlots45Min(cfg.start, cfg.end)
+                                : [];
+                              return (
+                                <div
+                                  key={dayObj.key}
+                                  style={{
+                                    backgroundColor: '#1E1E1E',
+                                    border: cfg.enabled
+                                      ? '1px solid #B8A36E'
+                                      : '1px solid #2A2A2A',
+                                    padding: '12px 14px',
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '10px',
+                                  }}
+                                >
+                                  <label
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '10px',
+                                      minWidth: '130px',
+                                      cursor: 'pointer',
+                                      fontWeight: 700,
+                                      color: cfg.enabled ? '#FFFFFF' : '#8E8E8E',
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={cfg.enabled}
+                                      onChange={() => handleToggleWeekDay(dayObj.key)}
+                                      style={{ accentColor: '#B8A36E', width: '16px', height: '16px' }}
+                                    />
+                                    {dayObj.name}
+                                  </label>
+
+                                  {cfg.enabled ? (
+                                    <div
+                                      style={{
+                                        display: 'flex',
+                                        flexWrap: 'wrap',
+                                        alignItems: 'center',
+                                        gap: '10px',
+                                      }}
+                                    >
+                                      <input
+                                        type="time"
+                                        value={cfg.start}
+                                        onChange={(e) =>
+                                          handleChangeWeekDayTime(dayObj.key, 'start', e.target.value)
+                                        }
+                                        className="heritage-input"
+                                        style={{ width: 'auto', padding: '8px 10px' }}
+                                      />
+                                      <span style={{ color: '#8E8E8E' }}>a</span>
+                                      <input
+                                        type="time"
+                                        value={cfg.end}
+                                        onChange={(e) =>
+                                          handleChangeWeekDayTime(dayObj.key, 'end', e.target.value)
+                                        }
+                                        className="heritage-input"
+                                        style={{ width: 'auto', padding: '8px 10px' }}
+                                      />
+                                      <span style={{ fontSize: '12px', color: '#B8A36E' }}>
+                                        ({generated.length} citas: {generated.join(', ')})
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <span style={{ fontSize: '13px', color: '#8E8E8E' }}>
+                                      Cerrado
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          {/* Habilitar un día extra concreto */}
+                          <div
+                            style={{
+                              borderTop: '1px solid #2A2A2A',
+                              paddingTop: '20px',
+                              marginBottom: '20px',
+                            }}
+                          >
+                            <span className="booking-step-label" style={{ marginBottom: '10px' }}>
+                              Habilitar un día extra puntual (ej. un martes o jueves concreto)
+                            </span>
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                gap: '10px',
+                                alignItems: 'center',
+                                marginBottom: '14px',
+                              }}
+                            >
+                              <input
+                                type="date"
+                                min={todayIsoMadrid}
+                                value={extraDateInput}
+                                onChange={(e) => setExtraDateInput(e.target.value)}
+                                className="heritage-input"
+                                style={{ width: 'auto', padding: '10px 12px' }}
+                              />
+                              <input
+                                type="time"
+                                value={extraStartInput}
+                                onChange={(e) => setExtraStartInput(e.target.value)}
+                                className="heritage-input"
+                                style={{ width: 'auto', padding: '10px 12px' }}
+                              />
+                              <span style={{ color: '#8E8E8E' }}>a</span>
+                              <input
+                                type="time"
+                                value={extraEndInput}
+                                onChange={(e) => setExtraEndInput(e.target.value)}
+                                className="heritage-input"
+                                style={{ width: 'auto', padding: '10px 12px' }}
+                              />
+                              <button
+                                type="button"
+                                onClick={handleAddExtraDay}
+                                className="btn-outline"
+                                style={{ padding: '11px 16px' }}
+                              >
+                                + Añadir Día Extra
+                              </button>
+                            </div>
+
+                            {dateOverrides.length > 0 && (
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                {dateOverrides.map((ov) => {
+                                  const ovSlots = generateSlots45Min(ov.start, ov.end);
+                                  return (
+                                    <div
+                                      key={ov.date}
+                                      style={{
+                                        backgroundColor: '#1E1E1E',
+                                        border: '1px solid #B8A36E',
+                                        padding: '10px 14px',
+                                        display: 'flex',
+                                        flexWrap: 'wrap',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        gap: '10px',
+                                      }}
+                                    >
+                                      <span style={{ fontSize: '13px', color: '#FFFFFF' }}>
+                                        <strong>{ov.date}</strong> · {ov.start} a {ov.end} (
+                                        {ovSlots.length} citas: {ovSlots.join(', ')})
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveExtraDay(ov.date)}
+                                        className="btn-outline"
+                                        style={{ padding: '6px 12px', borderColor: '#8B2635' }}
+                                      >
+                                        Quitar
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          {scheduleSavedMsg && (
+                            <p
+                              style={{
+                                color: '#B8A36E',
+                                fontWeight: 700,
+                                fontSize: '14px',
+                                marginBottom: '14px',
+                              }}
+                            >
+                              {scheduleSavedMsg}
+                            </p>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={savingSchedule}
+                            onClick={handleSaveScheduleSettings}
+                            className="btn-primary"
+                            style={{ width: '100%' }}
+                          >
+                            {savingSchedule ? 'Guardando horarios...' : 'Guardar Cambios de Horario'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 5. FORMULARIO PARA REPROGRAMAR CITA DE UN CLIENTE A CUALQUIER DÍA Y HORA */}
+                    {reschedulingAppt && (
+                      <form
+                        onSubmit={handleConfirmReschedule}
+                        style={{
+                          backgroundColor: '#1E1E1E',
+                          border: '1px solid #B8A36E',
+                          padding: '20px',
+                          marginBottom: '24px',
+                        }}
+                      >
+                        <span className="booking-step-label" style={{ marginBottom: '8px' }}>
+                          Cambiar cita de {reschedulingAppt.client_name} (Cualquier día y hora)
+                        </span>
+                        <p style={{ color: '#CCCCCC', fontSize: '13px', marginBottom: '14px' }}>
+                          Puedes elegir cualquier fecha (por ejemplo un martes) y la hora exacta a la
+                          que quieras atenderle, aunque esté fuera de tu horario habitual.
+                        </p>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: '12px',
+                            alignItems: 'center',
+                            marginBottom: '16px',
+                          }}
+                        >
+                          <div>
+                            <label
+                              style={{
+                                display: 'block',
+                                fontSize: '12px',
+                                color: '#8E8E8E',
+                                marginBottom: '4px',
+                              }}
+                            >
+                              Nueva fecha
+                            </label>
+                            <input
+                              type="date"
+                              required
+                              min={todayIsoMadrid}
+                              value={rescheduleDate}
+                              onChange={(e) => setRescheduleDate(e.target.value)}
+                              className="heritage-input"
+                              style={{ width: 'auto', padding: '10px 14px' }}
+                            />
+                          </div>
+                          <div>
+                            <label
+                              style={{
+                                display: 'block',
+                                fontSize: '12px',
+                                color: '#8E8E8E',
+                                marginBottom: '4px',
+                              }}
+                            >
+                              Nueva hora
+                            </label>
+                            <input
+                              type="time"
+                              required
+                              value={rescheduleTime}
+                              onChange={(e) => setRescheduleTime(e.target.value)}
+                              className="heritage-input"
+                              style={{ width: 'auto', padding: '10px 14px' }}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
+                          <button
+                            type="submit"
+                            disabled={rescheduleLoading}
+                            className="btn-primary"
+                            style={{ padding: '12px 20px' }}
+                          >
+                            {rescheduleLoading ? 'Guardando cambio...' : 'Confirmar Nueva Fecha/Hora'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReschedulingAppt(null)}
+                            className="btn-outline"
+                            style={{ padding: '12px 18px' }}
+                          >
+                            Cancelar edición
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {/* 6. LISTA COMPLETA DE CLIENTES RESERVADOS */}
                     <span className="booking-step-label" style={{ marginBottom: '14px' }}>
                       Agenda de Clientes Reservados ({adminUpcoming.length})
                     </span>
@@ -1103,6 +1820,20 @@ export default function BarberShopPage() {
                                       Mañana
                                     </span>
                                   )}
+                                  {appt.rescheduled_by_barber && (
+                                    <span
+                                      style={{
+                                        border: '1px solid #B8A36E',
+                                        color: '#B8A36E',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        textTransform: 'uppercase',
+                                      }}
+                                    >
+                                      Reprogramada
+                                    </span>
+                                  )}
                                   {appt.reminder_sent && (
                                     <span
                                       style={{
@@ -1132,21 +1863,29 @@ export default function BarberShopPage() {
                                   type="button"
                                   onClick={() => handleBarberRemindClient(appt)}
                                   className="btn-primary"
-                                  style={{ padding: '12px 16px' }}
+                                  style={{ padding: '12px 14px' }}
                                 >
-                                  {appt.reminder_sent ? 'Volver a Recordar' : 'Recordar por WhatsApp'}
+                                  {appt.reminder_sent ? 'Volver a Recordar' : 'Recordar WhatsApp'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openRescheduleEditor(appt)}
+                                  className="btn-outline"
+                                  style={{ padding: '12px 14px' }}
+                                >
+                                  Cambiar Cita
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleBarberCancelClient(appt)}
                                   className="btn-outline"
                                   style={{
-                                    padding: '12px 16px',
+                                    padding: '12px 14px',
                                     borderColor: '#8B2635',
                                     color: '#FFFFFF',
                                   }}
                                 >
-                                  Cancelar Cita
+                                  Cancelar
                                 </button>
                               </div>
                             </div>
@@ -1237,7 +1976,7 @@ export default function BarberShopPage() {
                     })}
                   </div>
 
-                  <span className="booking-step-label">2. Elige día (Viernes o Sábado)</span>
+                  <span className="booking-step-label">2. Elige día disponible</span>
                   <div className="option-grid-4">
                     {openDays.map((day) => {
                       const active = selectedDay?.isoDate === day.isoDate;
@@ -1267,12 +2006,16 @@ export default function BarberShopPage() {
                   <div className="option-grid-5">
                     {selectedDay?.slots.map((slot) => {
                       const isBooked = bookedSlots.includes(slot);
+                      const isPastToday =
+                        selectedDay.isoDate === todayIsoMadrid &&
+                        timeToMinutes(slot) <= currentMinutesMadrid;
+                      const disabled = isBooked || isPastToday;
                       const active = selectedTime === slot;
                       return (
                         <button
                           key={slot}
                           type="button"
-                          disabled={isBooked}
+                          disabled={disabled}
                           onClick={() => setSelectedTime(slot)}
                           className={`select-tile ${active ? 'active' : ''}`}
                         >
@@ -1318,7 +2061,7 @@ export default function BarberShopPage() {
                   </button>
                 </form>
 
-                {/* MIS CITAS PENDIENTES */}
+                {/* MIS CITAS (CON AVISOS DE CANCELACIÓN O CAMBIO DE HORA POR EL BARBERO) */}
                 <div
                   style={{
                     marginTop: '40px',
@@ -1348,6 +2091,26 @@ export default function BarberShopPage() {
                         });
                         const wasCancelledByBarber =
                           appt.status === 'cancelled' && appt.cancelled_by === 'barber';
+                        const wasRescheduledByBarber =
+                          appt.status === 'confirmed' && appt.rescheduled_by_barber;
+
+                        let previousFormatted = '';
+                        if (wasRescheduledByBarber && appt.previous_start_time) {
+                          const prevObj = new Date(appt.previous_start_time);
+                          const prevDay = prevObj.toLocaleDateString('es-ES', {
+                            timeZone: 'Europe/Madrid',
+                            weekday: 'short',
+                            day: 'numeric',
+                            month: 'short',
+                          });
+                          const prevTime = prevObj.toLocaleTimeString('es-ES', {
+                            timeZone: 'Europe/Madrid',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          });
+                          previousFormatted = `${prevDay} a las ${prevTime}`;
+                        }
+
                         const apptCalendarPayload = {
                           appointmentId: appt.id,
                           serviceName: appt.services?.name || 'Barbería',
@@ -1363,6 +2126,8 @@ export default function BarberShopPage() {
                               backgroundColor: wasCancelledByBarber ? '#2A1215' : '#1E1E1E',
                               border: wasCancelledByBarber
                                 ? '1px solid #8B2635'
+                                : wasRescheduledByBarber
+                                ? '1px solid #B8A36E'
                                 : '1px solid #2A2A2A',
                               padding: '16px 20px',
                               display: 'flex',
@@ -1373,12 +2138,22 @@ export default function BarberShopPage() {
                             }}
                           >
                             <div>
-                              <div style={{ fontWeight: 700, color: '#FFFFFF' }}>
-                                {appt.services?.name || 'Servicio'} · {formattedTime}
+                              <div
+                                style={{
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  fontWeight: 700,
+                                  color: '#FFFFFF',
+                                }}
+                              >
+                                <span>
+                                  {appt.services?.name || 'Servicio'} · {formattedTime}
+                                </span>
                                 {wasCancelledByBarber && (
                                   <span
                                     style={{
-                                      marginLeft: '10px',
                                       backgroundColor: '#8B2635',
                                       color: '#FFFFFF',
                                       fontSize: '11px',
@@ -1389,10 +2164,30 @@ export default function BarberShopPage() {
                                     Cancelada por la barbería
                                   </span>
                                 )}
+                                {wasRescheduledByBarber && (
+                                  <span
+                                    style={{
+                                      backgroundColor: '#B8A36E',
+                                      color: '#FFFFFF',
+                                      fontSize: '11px',
+                                      padding: '2px 8px',
+                                      textTransform: 'uppercase',
+                                    }}
+                                  >
+                                    Modificada por la barbería
+                                  </span>
+                                )}
                               </div>
-                              <div style={{ fontSize: '13px', color: '#CCCCCC' }}>
+                              <div style={{ fontSize: '13px', color: '#CCCCCC', marginTop: '4px' }}>
                                 {formattedDate} · Tel: {appt.client_phone}
                               </div>
+                              {wasRescheduledByBarber && (
+                                <div style={{ fontSize: '13px', color: '#B8A36E', marginTop: '6px' }}>
+                                  Tu cita ha sido cambiada por el barbero
+                                  {previousFormatted ? ` (antes: ${previousFormatted})` : ''}. Vuelve a
+                                  añadirla a tu calendario si lo necesitas.
+                                </div>
+                              )}
                               {wasCancelledByBarber && (
                                 <div style={{ fontSize: '13px', color: '#FFFFFF', marginTop: '6px' }}>
                                   Lo sentimos, esta cita ha sido cancelada por el barbero. Puedes
@@ -1502,25 +2297,19 @@ export default function BarberShopPage() {
             </p>
 
             <div className="schedule-grid">
-              <span style={{ fontWeight: 700, textTransform: 'uppercase', color: '#FFFFFF' }}>
-                Lunes - Jueves
-              </span>
-              <span style={{ color: '#CCCCCC' }}>Cerrado</span>
-
-              <span style={{ fontWeight: 700, textTransform: 'uppercase', color: '#FFFFFF' }}>
-                Viernes
-              </span>
-              <span style={{ color: '#CCCCCC' }}>16:15 – 20:00</span>
-
-              <span style={{ fontWeight: 700, textTransform: 'uppercase', color: '#FFFFFF' }}>
-                Sábados
-              </span>
-              <span style={{ color: '#CCCCCC' }}>10:00 – 13:45</span>
-
-              <span style={{ fontWeight: 700, textTransform: 'uppercase', color: '#FFFFFF' }}>
-                Domingos
-              </span>
-              <span style={{ color: '#CCCCCC' }}>Cerrado</span>
+              {ORDERED_WEEK_DAYS.map((d) => {
+                const cfg = weeklySchedule[d.key] || { enabled: false };
+                return (
+                  <React.Fragment key={d.key}>
+                    <span style={{ fontWeight: 700, textTransform: 'uppercase', color: '#FFFFFF' }}>
+                      {d.name}
+                    </span>
+                    <span style={{ color: '#CCCCCC' }}>
+                      {cfg.enabled ? `${cfg.start} – ${cfg.end}` : 'Cerrado'}
+                    </span>
+                  </React.Fragment>
+                );
+              })}
             </div>
 
             <h2 className="section-h2" style={{ marginBottom: '12px' }}>
