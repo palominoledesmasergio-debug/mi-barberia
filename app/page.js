@@ -107,6 +107,17 @@ function getMadridDateAndTime(isoString) {
   };
 }
 
+function formatReadableIsoDate(isoDate) {
+  const probe = new Date(`${isoDate}T12:00:00Z`);
+  const label = probe.toLocaleDateString('es-ES', {
+    timeZone: 'UTC',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'short',
+  });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
   const days = [];
   const overridesMap = new Map();
@@ -114,15 +125,15 @@ function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
     if (ov && ov.date) overridesMap.set(ov.date, ov);
   });
 
-  const cursor = new Date();
-  cursor.setHours(12, 0, 0, 0);
+  const todayIso = getTodayIsoMadrid();
+  const cursor = new Date(`${todayIso}T12:00:00Z`);
 
   for (let i = 0; i < 30 && days.length < 12; i += 1) {
-    const yyyy = cursor.getFullYear();
-    const mm = String(cursor.getMonth() + 1).padStart(2, '0');
-    const dd = String(cursor.getDate()).padStart(2, '0');
+    const yyyy = cursor.getUTCFullYear();
+    const mm = String(cursor.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(cursor.getUTCDate()).padStart(2, '0');
     const isoDate = `${yyyy}-${mm}-${dd}`;
-    const dowKey = String(cursor.getDay());
+    const dowKey = String(cursor.getUTCDay());
 
     const override = overridesMap.get(isoDate);
     const rule = override
@@ -141,6 +152,7 @@ function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
       const slots = generateSlots45Min(rule.start, rule.end);
       if (slots.length > 0) {
         const label = cursor.toLocaleDateString('es-ES', {
+          timeZone: 'UTC',
           weekday: 'long',
           day: 'numeric',
           month: 'short',
@@ -155,7 +167,7 @@ function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
       }
     }
 
-    cursor.setDate(cursor.getDate() + 1);
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
   return days;
@@ -229,7 +241,7 @@ export default function BarberShopPage() {
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
 
-  // Configuración dinámica de horarios (semanal + días extra)
+  // Configuración dinámica de horarios (semanal + días extra + días cancelados)
   const [weeklySchedule, setWeeklySchedule] = useState(DEFAULT_WEEKLY_SCHEDULE);
   const [dateOverrides, setDateOverrides] = useState([]);
   const [openDays, setOpenDays] = useState(() =>
@@ -250,6 +262,7 @@ export default function BarberShopPage() {
   const [adminClientCancelled, setAdminClientCancelled] = useState([]);
   const [barberCancelledToNotify, setBarberCancelledToNotify] = useState([]);
   const [copiedFreeSlotsMsg, setCopiedFreeSlotsMsg] = useState(false);
+  const [cancellingDayLoading, setCancellingDayLoading] = useState(false);
 
   // Estado para cambiar/reprogramar cita a un cliente (cualquier día y hora)
   const [reschedulingAppt, setReschedulingAppt] = useState(null);
@@ -263,6 +276,7 @@ export default function BarberShopPage() {
   const [extraDateInput, setExtraDateInput] = useState('');
   const [extraStartInput, setExtraStartInput] = useState('16:15');
   const [extraEndInput, setExtraEndInput] = useState('20:00');
+  const [cancelDateInput, setCancelDateInput] = useState('');
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleSavedMsg, setScheduleSavedMsg] = useState('');
 
@@ -327,9 +341,7 @@ export default function BarberShopPage() {
         setDateOverrides(o);
         const computed = buildUpcomingOpenDays(w, o);
         setOpenDays(computed);
-        if (computed.length > 0) {
-          setSelectedDay(computed[0]);
-        }
+        setSelectedDay(computed[0] || null);
       })
       .catch(() => {});
 
@@ -497,8 +509,51 @@ export default function BarberShopPage() {
     setExtraDateInput('');
   }
 
-  function handleRemoveExtraDay(dateStr) {
+  function handleAddCancelledDay() {
+    if (!cancelDateInput) return;
+    setDateOverrides((prev) => {
+      const filtered = prev.filter((item) => item.date !== cancelDateInput);
+      return [
+        ...filtered,
+        {
+          date: cancelDateInput,
+          enabled: false,
+          start: '00:00',
+          end: '00:00',
+        },
+      ].sort((a, b) => a.date.localeCompare(b.date));
+    });
+    setCancelDateInput('');
+  }
+
+  function handleRemoveOverride(dateStr) {
     setDateOverrides((prev) => prev.filter((item) => item.date !== dateStr));
+  }
+
+  async function persistScheduleToServer(nextWeekly, nextOverrides) {
+    if (!session) return false;
+    const res = await fetch('/api/schedule', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({
+        weekly_schedule: nextWeekly,
+        date_overrides: nextOverrides,
+      }),
+    });
+    if (res.ok) {
+      const updatedOpenDays = buildUpcomingOpenDays(nextWeekly, nextOverrides);
+      setOpenDays(updatedOpenDays);
+      setSelectedDay((prevSelected) => {
+        if (!prevSelected) return updatedOpenDays[0] || null;
+        const stillExists = updatedOpenDays.find((d) => d.isoDate === prevSelected.isoDate);
+        return stillExists || updatedOpenDays[0] || null;
+      });
+      return true;
+    }
+    return false;
   }
 
   async function handleSaveScheduleSettings() {
@@ -506,24 +561,9 @@ export default function BarberShopPage() {
     setSavingSchedule(true);
     setScheduleSavedMsg('');
     try {
-      const res = await fetch('/api/schedule', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: JSON.stringify({
-          weekly_schedule: weeklySchedule,
-          date_overrides: dateOverrides,
-        }),
-      });
-      if (res.ok) {
-        const updatedOpenDays = buildUpcomingOpenDays(weeklySchedule, dateOverrides);
-        setOpenDays(updatedOpenDays);
-        if (updatedOpenDays.length > 0) {
-          setSelectedDay(updatedOpenDays[0]);
-        }
-        setScheduleSavedMsg('Horarios guardados y aplicados a la web al instante.');
+      const ok = await persistScheduleToServer(weeklySchedule, dateOverrides);
+      if (ok) {
+        setScheduleSavedMsg('Horarios y excepciones guardados y aplicados al instante.');
         setTimeout(() => setScheduleSavedMsg(''), 4000);
       } else {
         alert('No se pudieron guardar los horarios.');
@@ -532,6 +572,48 @@ export default function BarberShopPage() {
       alert('Error de conexión al guardar horarios.');
     } finally {
       setSavingSchedule(false);
+    }
+  }
+
+  // Botón rápido en "Citas Disponibles" para cancelar ese día de trabajo en 1 clic
+  async function handleQuickCancelSelectedDay() {
+    if (!session || !selectedDay) return;
+
+    const existingCount = adminUpcoming.filter((appt) => {
+      const { isoDate } = getMadridDateAndTime(appt.start_time);
+      return isoDate === selectedDay.isoDate;
+    }).length;
+
+    const confirmText =
+      existingCount > 0
+        ? `El ${selectedDay.label} tiene ${existingCount} cita(s) ya reservada(s). Al cancelar este día, ningún cliente nuevo podrá reservar ese día (y podrás cambiar o cancelar abajo las citas ya existentes). ¿Cerrar este día de trabajo?`
+        : `¿Seguro que quieres cancelar el ${selectedDay.label} como día de trabajo? Los clientes no podrán reservar ese día.`;
+
+    if (!window.confirm(confirmText)) return;
+
+    setCancellingDayLoading(true);
+    try {
+      const filtered = dateOverrides.filter((item) => item.date !== selectedDay.isoDate);
+      const nextOverrides = [
+        ...filtered,
+        {
+          date: selectedDay.isoDate,
+          enabled: false,
+          start: '00:00',
+          end: '00:00',
+        },
+      ].sort((a, b) => a.date.localeCompare(b.date));
+
+      const ok = await persistScheduleToServer(weeklySchedule, nextOverrides);
+      if (ok) {
+        setDateOverrides(nextOverrides);
+      } else {
+        alert('No se pudo cancelar el día.');
+      }
+    } catch {
+      alert('Error de conexión al cancelar el día.');
+    } finally {
+      setCancellingDayLoading(false);
     }
   }
 
@@ -766,7 +848,6 @@ export default function BarberShopPage() {
   const todayIsoMadrid = getTodayIsoMadrid();
   const currentMinutesMadrid = getCurrentMinutesMadrid();
 
-  // Cálculo de huecos libres y ocupados del día seleccionado para el visor del barbero
   const dayAppointmentsMap = new Map();
   if (selectedDay) {
     adminUpcoming.forEach((appt) => {
@@ -1032,7 +1113,7 @@ export default function BarberShopPage() {
             </h2>
             <p className="section-subtitle">
               {isAdmin
-                ? 'Gestiona tus citas reservadas, revisa los huecos libres que te quedan y configura tus horarios o días extra.'
+                ? 'Gestiona tus citas reservadas, revisa los huecos libres que te quedan y configura o cancela días de trabajo.'
                 : 'Sigue los 4 pasos para reservar tu hueco (45 min por cita). Más abajo tienes tu sección separada de Mis Citas.'}
             </p>
           </div>
@@ -1322,7 +1403,7 @@ export default function BarberShopPage() {
                 </div>
               )}
 
-              {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS Y AÑADIR DÍAS EXTRA (CITAS 45 MIN) */}
+              {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS, AÑADIR DÍAS EXTRA O CANCELAR DÍAS CONCRETOS */}
               <div
                 style={{
                   border: '1px solid #2A2A2A',
@@ -1356,7 +1437,7 @@ export default function BarberShopPage() {
                       color: '#B8A36E',
                     }}
                   >
-                    Configurar Horarios y Días Extra (Citas de 45 min)
+                    Configurar Horarios, Días Extra o Cancelar Días (45 min)
                   </span>
                   <span style={{ color: '#B8A36E', fontWeight: 700, fontSize: '16px' }}>
                     {scheduleDropdownOpen ? '▲ Cerrar' : '▼ Abrir'}
@@ -1377,6 +1458,7 @@ export default function BarberShopPage() {
                       <strong style={{ color: '#FFFFFF' }}>45 minutos</strong> que quepan.
                     </p>
 
+                    {/* A) Horario semanal fijo */}
                     <div
                       style={{
                         display: 'flex',
@@ -1472,6 +1554,7 @@ export default function BarberShopPage() {
                       })}
                     </div>
 
+                    {/* B) Habilitar un día extra puntual */}
                     <div
                       style={{
                         borderTop: '1px solid #2A2A2A',
@@ -1488,7 +1571,6 @@ export default function BarberShopPage() {
                           flexWrap: 'wrap',
                           gap: '10px',
                           alignItems: 'center',
-                          marginBottom: '14px',
                         }}
                       >
                         <input
@@ -1518,22 +1600,88 @@ export default function BarberShopPage() {
                           type="button"
                           onClick={handleAddExtraDay}
                           className="btn-outline"
-                          style={{ padding: '11px 16px' }}
+                          style={{ padding: '11px 16px', borderColor: '#B8A36E', color: '#B8A36E' }}
                         >
                           + Añadir Día Extra
                         </button>
                       </div>
+                    </div>
 
-                      {dateOverrides.length > 0 && (
+                    {/* C) Cancelar / Cerrar un día de trabajo concreto */}
+                    <div
+                      style={{
+                        borderTop: '1px solid #2A2A2A',
+                        paddingTop: '20px',
+                        marginBottom: '20px',
+                      }}
+                    >
+                      <span
+                        className="booking-step-label"
+                        style={{ marginBottom: '6px', color: '#FFFFFF' }}
+                      >
+                        Cancelar / Cerrar un día de trabajo concreto (ej. un viernes o sábado que no peles)
+                      </span>
+                      <p style={{ color: '#8E8E8E', fontSize: '12px', marginBottom: '12px' }}>
+                        Los clientes no podrán reservar en la fecha que marques como cancelada.
+                      </p>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: '10px',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <input
+                          type="date"
+                          min={todayIsoMadrid}
+                          value={cancelDateInput}
+                          onChange={(e) => setCancelDateInput(e.target.value)}
+                          className="heritage-input"
+                          style={{ width: 'auto', padding: '10px 12px' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddCancelledDay}
+                          className="btn-outline"
+                          style={{
+                            padding: '11px 16px',
+                            borderColor: '#8B2635',
+                            backgroundColor: '#2A1215',
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          ✕ Cancelar Día de Trabajo
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* D) Lista de excepciones activas (días extra y días cancelados) */}
+                    {dateOverrides.length > 0 && (
+                      <div
+                        style={{
+                          borderTop: '1px solid #2A2A2A',
+                          paddingTop: '18px',
+                          marginBottom: '20px',
+                        }}
+                      >
+                        <span className="booking-step-label" style={{ marginBottom: '10px' }}>
+                          Días especiales configurados ({dateOverrides.length})
+                        </span>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                           {dateOverrides.map((ov) => {
-                            const ovSlots = generateSlots45Min(ov.start, ov.end);
+                            const isCancelledDay = ov.enabled === false;
+                            const ovSlots = isCancelledDay
+                              ? []
+                              : generateSlots45Min(ov.start, ov.end);
                             return (
                               <div
                                 key={ov.date}
                                 style={{
-                                  backgroundColor: '#1E1E1E',
-                                  border: '1px solid #B8A36E',
+                                  backgroundColor: isCancelledDay ? '#2A1215' : '#1E1E1E',
+                                  border: isCancelledDay
+                                    ? '1px solid #8B2635'
+                                    : '1px solid #B8A36E',
                                   padding: '10px 14px',
                                   display: 'flex',
                                   flexWrap: 'wrap',
@@ -1542,24 +1690,43 @@ export default function BarberShopPage() {
                                   gap: '10px',
                                 }}
                               >
-                                <span style={{ fontSize: '13px', color: '#FFFFFF' }}>
-                                  <strong>{ov.date}</strong> · {ov.start} a {ov.end} (
-                                  {ovSlots.length} citas: {ovSlots.join(', ')})
-                                </span>
+                                <div style={{ fontSize: '13px', color: '#FFFFFF' }}>
+                                  <strong>{formatReadableIsoDate(ov.date)}</strong> ({ov.date}){' '}
+                                  {isCancelledDay ? (
+                                    <span
+                                      style={{
+                                        marginLeft: '6px',
+                                        backgroundColor: '#8B2635',
+                                        color: '#FFFFFF',
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 8px',
+                                        textTransform: 'uppercase',
+                                      }}
+                                    >
+                                      Día Cancelado (Cerrado)
+                                    </span>
+                                  ) : (
+                                    <span style={{ color: '#B8A36E' }}>
+                                      · Día Extra: {ov.start} a {ov.end} ({ovSlots.length} citas:{' '}
+                                      {ovSlots.join(', ')})
+                                    </span>
+                                  )}
+                                </div>
                                 <button
                                   type="button"
-                                  onClick={() => handleRemoveExtraDay(ov.date)}
+                                  onClick={() => handleRemoveOverride(ov.date)}
                                   className="btn-outline"
-                                  style={{ padding: '6px 12px', borderColor: '#8B2635' }}
+                                  style={{ padding: '6px 12px' }}
                                 >
-                                  Quitar
+                                  {isCancelledDay ? 'Reactivar día' : 'Quitar'}
                                 </button>
                               </div>
                             );
                           })}
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
 
                     {scheduleSavedMsg && (
                       <p
@@ -1581,13 +1748,13 @@ export default function BarberShopPage() {
                       className="btn-primary"
                       style={{ width: '100%' }}
                     >
-                      {savingSchedule ? 'Guardando horarios...' : 'Guardar Cambios de Horario'}
+                      {savingSchedule ? 'Guardando cambios...' : 'Guardar Cambios de Horario'}
                     </button>
                   </div>
                 )}
               </div>
 
-              {/* 5. VISOR DE CITAS QUE QUEDAN DISPONIBLES POR DÍA */}
+              {/* 5. VISOR DE CITAS QUE QUEDAN DISPONIBLES POR DÍA + BOTÓN RÁPIDO CANCELAR DÍA */}
               <div
                 style={{
                   backgroundColor: '#141414',
@@ -1611,50 +1778,72 @@ export default function BarberShopPage() {
                       Citas Disponibles (Huecos Libres)
                     </span>
                     <p style={{ color: '#8E8E8E', fontSize: '13px' }}>
-                      Selecciona un día para ver qué huecos te quedan libres y cuáles ya están cogidos.
+                      Selecciona un día para ver qué huecos te quedan libres o cancelar ese día de trabajo.
                     </p>
                   </div>
                   {selectedDay && (
-                    <button
-                      type="button"
-                      onClick={handleCopyFreeSlots}
-                      className="btn-outline"
-                      style={{
-                        padding: '10px 14px',
-                        borderColor: '#B8A36E',
-                        color: '#B8A36E',
-                      }}
-                    >
-                      {copiedFreeSlotsMsg ? '¡Huecos copiados!' : 'Copiar huecos libres'}
-                    </button>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={handleCopyFreeSlots}
+                        className="btn-outline"
+                        style={{
+                          padding: '10px 14px',
+                          borderColor: '#B8A36E',
+                          color: '#B8A36E',
+                        }}
+                      >
+                        {copiedFreeSlotsMsg ? '¡Huecos copiados!' : 'Copiar huecos libres'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cancellingDayLoading}
+                        onClick={handleQuickCancelSelectedDay}
+                        className="btn-outline"
+                        style={{
+                          padding: '10px 14px',
+                          borderColor: '#8B2635',
+                          backgroundColor: '#2A1215',
+                          color: '#FFFFFF',
+                        }}
+                      >
+                        {cancellingDayLoading ? 'Cancelando día...' : 'Cancelar este día'}
+                      </button>
+                    </div>
                   )}
                 </div>
 
                 {/* Selector de días */}
-                <div className="option-grid-4" style={{ marginBottom: '18px' }}>
-                  {openDays.map((day) => {
-                    const active = selectedDay?.isoDate === day.isoDate;
-                    return (
-                      <button
-                        key={day.isoDate}
-                        type="button"
-                        onClick={() => setSelectedDay(day)}
-                        className={`select-tile ${active ? 'active' : ''}`}
-                      >
-                        <div style={{ fontSize: '14px', fontWeight: 700 }}>{day.label}</div>
-                        <div
-                          style={{
-                            fontSize: '12px',
-                            marginTop: '4px',
-                            color: active ? '#FFFFFF' : '#8E8E8E',
-                          }}
+                {openDays.length === 0 ? (
+                  <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
+                    No hay días abiertos próximos. Abre el desplegable de arriba para activar días o quitar cancelaciones.
+                  </p>
+                ) : (
+                  <div className="option-grid-4" style={{ marginBottom: '18px' }}>
+                    {openDays.map((day) => {
+                      const active = selectedDay?.isoDate === day.isoDate;
+                      return (
+                        <button
+                          key={day.isoDate}
+                          type="button"
+                          onClick={() => setSelectedDay(day)}
+                          className={`select-tile ${active ? 'active' : ''}`}
                         >
-                          {day.hoursLabel}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                          <div style={{ fontSize: '14px', fontWeight: 700 }}>{day.label}</div>
+                          <div
+                            style={{
+                              fontSize: '12px',
+                              marginTop: '4px',
+                              color: active ? '#FFFFFF' : '#8E8E8E',
+                            }}
+                          >
+                            {day.hoursLabel}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Resumen y cuadrícula de horas del día seleccionado */}
                 {selectedDay && (
@@ -2107,30 +2296,36 @@ export default function BarberShopPage() {
                     <span className="booking-step-label" style={{ marginBottom: '14px' }}>
                       Paso 2 · Elige día disponible
                     </span>
-                    <div className="option-grid-4">
-                      {openDays.map((day) => {
-                        const active = selectedDay?.isoDate === day.isoDate;
-                        return (
-                          <button
-                            key={day.isoDate}
-                            type="button"
-                            onClick={() => setSelectedDay(day)}
-                            className={`select-tile ${active ? 'active' : ''}`}
-                          >
-                            <div style={{ fontSize: '14px', fontWeight: 700 }}>{day.label}</div>
-                            <div
-                              style={{
-                                fontSize: '12px',
-                                marginTop: '4px',
-                                color: active ? '#FFFFFF' : '#8E8E8E',
-                              }}
+                    {openDays.length === 0 ? (
+                      <p style={{ color: '#8E8E8E', fontSize: '14px' }}>
+                        No hay días abiertos disponibles en este momento. Escríbenos por WhatsApp para consultar.
+                      </p>
+                    ) : (
+                      <div className="option-grid-4">
+                        {openDays.map((day) => {
+                          const active = selectedDay?.isoDate === day.isoDate;
+                          return (
+                            <button
+                              key={day.isoDate}
+                              type="button"
+                              onClick={() => setSelectedDay(day)}
+                              className={`select-tile ${active ? 'active' : ''}`}
                             >
-                              {day.hoursLabel}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
+                              <div style={{ fontSize: '14px', fontWeight: 700 }}>{day.label}</div>
+                              <div
+                                style={{
+                                  fontSize: '12px',
+                                  marginTop: '4px',
+                                  color: active ? '#FFFFFF' : '#8E8E8E',
+                                }}
+                              >
+                                {day.hoursLabel}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {/* PASO 3 */}
