@@ -9,7 +9,9 @@ const ADMIN_EMAILS = [
 const BARBER_INFO = {
   brandName: 'SERGIO BARBER',
   address: 'Alcalá la Real, Jaén (23680)',
-  whatsappNumber: '34644720925', // Pon tu teléfono con 34 delante, sin espacios ni +
+  mainEmail: 'palominoledesmasergio@gmail.com',
+  senderEmail: 'sergiobarber1207@gmail.com',
+  whatsappNumber: '34644720925',
 };
 
 function getSupabaseClients(authHeader) {
@@ -91,7 +93,7 @@ async function sendConfirmationEmail({
   originUrl,
 }) {
   const apiKey = process.env.BREVO_API_KEY;
-  const senderEmail = process.env.BREVO_SENDER_EMAIL || 'sergioo.barber@gmail.com';
+  const senderEmail = process.env.BREVO_SENDER_EMAIL || BARBER_INFO.senderEmail;
 
   if (!apiKey || !toEmail) {
     return false;
@@ -181,6 +183,10 @@ async function sendConfirmationEmail({
         sender: {
           name: BARBER_INFO.brandName,
           email: senderEmail,
+        },
+        replyTo: {
+          email: BARBER_INFO.mainEmail,
+          name: BARBER_INFO.brandName,
         },
         to: [
           {
