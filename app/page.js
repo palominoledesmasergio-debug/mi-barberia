@@ -33,13 +33,13 @@ const supabase = createClient(
 );
 
 const DEFAULT_WEEKLY_SCHEDULE = {
-  '1': { enabled: false, start: '16:15', end: '20:00' },
-  '2': { enabled: false, start: '16:15', end: '20:00' },
-  '3': { enabled: false, start: '16:15', end: '20:00' },
-  '4': { enabled: false, start: '16:15', end: '20:00' },
-  '5': { enabled: true, start: '16:15', end: '20:00' },
-  '6': { enabled: true, start: '10:00', end: '13:45' },
-  '0': { enabled: false, start: '10:00', end: '13:45' },
+  '1': { enabled: false, start: '16:15', end: '20:00', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
+  '2': { enabled: false, start: '16:15', end: '20:00', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
+  '3': { enabled: false, start: '16:15', end: '20:00', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
+  '4': { enabled: false, start: '16:15', end: '20:00', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
+  '5': { enabled: true, start: '16:15', end: '20:00', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
+  '6': { enabled: true, start: '10:00', end: '13:45', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
+  '0': { enabled: false, start: '10:00', end: '13:45', hasBreak: false, breakStart: '14:00', breakEnd: '16:15' },
 };
 
 const ORDERED_WEEK_DAYS = [
@@ -63,15 +63,50 @@ function minutesToTime(totalMins) {
   return `${h}:${m}`;
 }
 
-function generateSlots45Min(startStr, endStr) {
+function generateSlots45Min(startStr, endStr, breakOpts = {}) {
   const start = timeToMinutes(startStr);
   const end = timeToMinutes(endStr);
   if (Number.isNaN(start) || Number.isNaN(end) || end - start < 45) return [];
+
+  if (breakOpts?.hasBreak && breakOpts?.breakStart && breakOpts?.breakEnd) {
+    const bStart = timeToMinutes(breakOpts.breakStart);
+    const bEnd = timeToMinutes(breakOpts.breakEnd);
+    if (
+      Number.isNaN(bStart) ||
+      Number.isNaN(bEnd) ||
+      bStart <= start ||
+      bEnd >= end ||
+      bEnd <= bStart
+    ) {
+      return [];
+    }
+
+    const morningSlots = [];
+    for (let cursor = start; cursor + 45 <= bStart; cursor += 45) {
+      morningSlots.push(minutesToTime(cursor));
+    }
+
+    const afternoonSlots = [];
+    for (let cursor = bEnd; cursor + 45 <= end; cursor += 45) {
+      afternoonSlots.push(minutesToTime(cursor));
+    }
+
+    return [...morningSlots, ...afternoonSlots];
+  }
+
   const slots = [];
   for (let cursor = start; cursor + 45 <= end; cursor += 45) {
     slots.push(minutesToTime(cursor));
   }
   return slots;
+}
+
+function formatScheduleRangeLabel(cfg) {
+  if (!cfg) return '';
+  if (cfg.hasBreak && cfg.breakStart && cfg.breakEnd) {
+    return `${cfg.start}–${cfg.breakStart} y ${cfg.breakEnd}–${cfg.end}`;
+  }
+  return `${cfg.start} – ${cfg.end}`;
 }
 
 function getTodayIsoMadrid() {
@@ -144,6 +179,9 @@ function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
           enabled: override.enabled !== false,
           start: override.start,
           end: override.end,
+          hasBreak: Boolean(override.hasBreak),
+          breakStart: override.breakStart || '14:00',
+          breakEnd: override.breakEnd || '16:15',
           isExtra: true,
         }
       : {
@@ -152,7 +190,11 @@ function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
         };
 
     if (rule.enabled) {
-      const slots = generateSlots45Min(rule.start, rule.end);
+      const slots = generateSlots45Min(rule.start, rule.end, {
+        hasBreak: rule.hasBreak,
+        breakStart: rule.breakStart,
+        breakEnd: rule.breakEnd,
+      });
       if (slots.length > 0) {
         const label = cursor.toLocaleDateString('es-ES', {
           timeZone: 'UTC',
@@ -163,7 +205,7 @@ function buildUpcomingOpenDays(weeklySchedule, dateOverrides) {
         days.push({
           isoDate,
           label: label.charAt(0).toUpperCase() + label.slice(1),
-          hoursLabel: `${rule.start} – ${rule.end}`,
+          hoursLabel: formatScheduleRangeLabel(rule),
           slots,
           isExtra: rule.isExtra,
         });
@@ -277,8 +319,11 @@ export default function BarberShopPage() {
   // Estado del desplegable de horarios en el Panel de Barbero
   const [scheduleDropdownOpen, setScheduleDropdownOpen] = useState(false);
   const [extraDateInput, setExtraDateInput] = useState('');
-  const [extraStartInput, setExtraStartInput] = useState('16:15');
+  const [extraStartInput, setExtraStartInput] = useState('10:00');
   const [extraEndInput, setExtraEndInput] = useState('20:00');
+  const [extraHasBreak, setExtraHasBreak] = useState(false);
+  const [extraBreakStart, setExtraBreakStart] = useState('13:45');
+  const [extraBreakEnd, setExtraBreakEnd] = useState('16:15');
   const [cancelDateInput, setCancelDateInput] = useState('');
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleSavedMsg, setScheduleSavedMsg] = useState('');
@@ -483,7 +528,22 @@ export default function BarberShopPage() {
     }));
   }
 
-  function handleChangeWeekDayTime(dayKey, field, value) {
+  function handleToggleWeekDayBreak(dayKey) {
+    setWeeklySchedule((prev) => {
+      const current = prev[dayKey] || { enabled: true, start: '10:00', end: '20:00' };
+      return {
+        ...prev,
+        [dayKey]: {
+          ...current,
+          hasBreak: !current.hasBreak,
+          breakStart: current.breakStart || '13:45',
+          breakEnd: current.breakEnd || '16:15',
+        },
+      };
+    });
+  }
+
+  function handleChangeWeekDayField(dayKey, field, value) {
     setWeeklySchedule((prev) => ({
       ...prev,
       [dayKey]: {
@@ -494,10 +554,31 @@ export default function BarberShopPage() {
   }
 
   function handleAddExtraDay() {
-    if (!extraDateInput || !extraStartInput || !extraEndInput) return;
-    const slots = generateSlots45Min(extraStartInput, extraEndInput);
+    if (!extraDateInput || !extraStartInput || !extraEndInput) {
+      alert('Selecciona fecha, hora de inicio y hora de fin para el día extra.');
+      return;
+    }
+
+    if (extraHasBreak) {
+      const s = timeToMinutes(extraStartInput);
+      const e = timeToMinutes(extraEndInput);
+      const bs = timeToMinutes(extraBreakStart);
+      const be = timeToMinutes(extraBreakEnd);
+      if (bs <= s || be >= e || be <= bs) {
+        alert(
+          'El descanso debe estar dentro de tu horario de trabajo (por ejemplo: trabajo de 10:00 a 20:00 y descanso de 13:45 a 16:15).'
+        );
+        return;
+      }
+    }
+
+    const slots = generateSlots45Min(extraStartInput, extraEndInput, {
+      hasBreak: extraHasBreak,
+      breakStart: extraBreakStart,
+      breakEnd: extraBreakEnd,
+    });
     if (slots.length === 0) {
-      alert('Entre la hora de inicio y fin debe caber al menos una cita de 45 minutos.');
+      alert('Con ese horario y descanso no cabe ninguna cita de 45 minutos. Revisa las horas.');
       return;
     }
 
@@ -510,6 +591,9 @@ export default function BarberShopPage() {
           enabled: true,
           start: extraStartInput,
           end: extraEndInput,
+          hasBreak: extraHasBreak,
+          breakStart: extraHasBreak ? extraBreakStart : '',
+          breakEnd: extraHasBreak ? extraBreakEnd : '',
         },
       ].sort((a, b) => a.date.localeCompare(b.date));
     });
@@ -570,12 +654,31 @@ export default function BarberShopPage() {
 
   async function handleSaveScheduleSettings() {
     if (!session) return;
+
+    // Comprobar que ningún día semanal activado tenga un descanso mal puesto
+    for (const d of ORDERED_WEEK_DAYS) {
+      const cfg = weeklySchedule[d.key];
+      if (cfg?.enabled) {
+        const slots = generateSlots45Min(cfg.start, cfg.end, {
+          hasBreak: cfg.hasBreak,
+          breakStart: cfg.breakStart,
+          breakEnd: cfg.breakEnd,
+        });
+        if (slots.length === 0) {
+          alert(
+            `Revisa el horario del ${d.name}: asegúrate de que el descanso esté dentro del horario y quepa al menos una cita de 45 minutos.`
+          );
+          return;
+        }
+      }
+    }
+
     setSavingSchedule(true);
     setScheduleSavedMsg('');
     const result = await persistScheduleToServer(weeklySchedule, dateOverrides);
     setSavingSchedule(false);
     if (result.ok) {
-      setScheduleSavedMsg('Horarios y excepciones guardados y aplicados al instante.');
+      setScheduleSavedMsg('Horarios, descansos y excepciones guardados al instante.');
       setTimeout(() => setScheduleSavedMsg(''), 4000);
     } else {
       alert(result.error || 'No se pudieron guardar los horarios.');
@@ -868,6 +971,13 @@ export default function BarberShopPage() {
     return !isBooked && !isPastToday;
   });
 
+  // Previsualización en tiempo real de los huecos al crear un día extra con o sin descanso
+  const previewExtraSlots = generateSlots45Min(extraStartInput, extraEndInput, {
+    hasBreak: extraHasBreak,
+    breakStart: extraBreakStart,
+    breakEnd: extraBreakEnd,
+  });
+
   function handleCopyFreeSlots() {
     if (!selectedDay) return;
     const text =
@@ -1115,7 +1225,7 @@ export default function BarberShopPage() {
             </h2>
             <p className="section-subtitle">
               {isAdmin
-                ? 'Consulta quién tiene cada hora ocupada, avisa por WhatsApp, reprograma o cancela citas y gestiona tus días de trabajo.'
+                ? 'Consulta quién tiene cada hora ocupada, avisa por WhatsApp, reprograma o cancela citas y gestiona tus horarios y descansos.'
                 : 'Sigue los 4 pasos para reservar tu hueco (45 min por cita). Más abajo tienes tu sección separada de Mis Citas.'}
             </p>
           </div>
@@ -1140,7 +1250,7 @@ export default function BarberShopPage() {
             </div>
           ) : isAdmin ? (
             /* =====================================================================
-               VISTA EXCLUSIVA DEL BARBERO (SIN FORMULARIO DE PEDIR CITAS)
+               VISTA EXCLUSIVA DEL BARBERO
                ===================================================================== */
             <div className="booking-box">
               {/* Cabecera del barbero */}
@@ -1405,7 +1515,7 @@ export default function BarberShopPage() {
                 </div>
               )}
 
-              {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS, AÑADIR DÍAS EXTRA O CANCELAR DÍAS CONCRETOS */}
+              {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS, DESCANSOS, DÍAS EXTRA O CANCELAR DÍAS */}
               <div
                 style={{
                   border: '1px solid #2A2A2A',
@@ -1439,7 +1549,7 @@ export default function BarberShopPage() {
                       color: '#B8A36E',
                     }}
                   >
-                    Configurar Horarios, Días Extra o Cancelar Días (45 min)
+                    Configurar Horarios, Descansos, Días Extra o Cancelar Días
                   </span>
                   <span style={{ color: '#B8A36E', fontWeight: 700, fontSize: '16px' }}>
                     {scheduleDropdownOpen ? '▲ Cerrar' : '▼ Abrir'}
@@ -1455,17 +1565,19 @@ export default function BarberShopPage() {
                     }}
                   >
                     <p style={{ color: '#CCCCCC', fontSize: '13px', marginBottom: '18px' }}>
-                      Activa o desactiva cada día de la semana y ajusta las horas de inicio y
-                      fin. La web calculará automáticamente todos los huecos de{' '}
-                      <strong style={{ color: '#FFFFFF' }}>45 minutos</strong> que quepan.
+                      Activa cada día de trabajo, marca si tienes{' '}
+                      <strong style={{ color: '#FFFFFF' }}>descanso a mediodía</strong> y la web
+                      calculará automáticamente los huecos de{' '}
+                      <strong style={{ color: '#FFFFFF' }}>45 minutos</strong> por la mañana y por
+                      la tarde.
                     </p>
 
-                    {/* A) Horario semanal fijo */}
+                    {/* A) Horario semanal fijo (con opción de descanso por día) */}
                     <div
                       style={{
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: '10px',
+                        gap: '12px',
                         marginBottom: '24px',
                       }}
                     >
@@ -1474,9 +1586,16 @@ export default function BarberShopPage() {
                           enabled: false,
                           start: '16:15',
                           end: '20:00',
+                          hasBreak: false,
+                          breakStart: '14:00',
+                          breakEnd: '16:15',
                         };
                         const generated = cfg.enabled
-                          ? generateSlots45Min(cfg.start, cfg.end)
+                          ? generateSlots45Min(cfg.start, cfg.end, {
+                              hasBreak: cfg.hasBreak,
+                              breakStart: cfg.breakStart,
+                              breakEnd: cfg.breakEnd,
+                            })
                           : [];
                         return (
                           <div
@@ -1486,77 +1605,171 @@ export default function BarberShopPage() {
                               border: cfg.enabled
                                 ? '1px solid #B8A36E'
                                 : '1px solid #2A2A2A',
-                              padding: '12px 14px',
+                              padding: '14px',
                               display: 'flex',
-                              flexWrap: 'wrap',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
+                              flexDirection: 'column',
                               gap: '10px',
                             }}
                           >
-                            <label
+                            <div
                               style={{
                                 display: 'flex',
+                                flexWrap: 'wrap',
                                 alignItems: 'center',
+                                justifyContent: 'space-between',
                                 gap: '10px',
-                                minWidth: '130px',
-                                cursor: 'pointer',
-                                fontWeight: 700,
-                                color: cfg.enabled ? '#FFFFFF' : '#8E8E8E',
                               }}
                             >
-                              <input
-                                type="checkbox"
-                                checked={cfg.enabled}
-                                onChange={() => handleToggleWeekDay(dayObj.key)}
-                                style={{ accentColor: '#B8A36E', width: '16px', height: '16px' }}
-                              />
-                              {dayObj.name}
-                            </label>
+                              <label
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                  minWidth: '130px',
+                                  cursor: 'pointer',
+                                  fontWeight: 700,
+                                  color: cfg.enabled ? '#FFFFFF' : '#8E8E8E',
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={cfg.enabled}
+                                  onChange={() => handleToggleWeekDay(dayObj.key)}
+                                  style={{ accentColor: '#B8A36E', width: '16px', height: '16px' }}
+                                />
+                                {dayObj.name}
+                              </label>
 
-                            {cfg.enabled ? (
+                              {cfg.enabled ? (
+                                <div
+                                  style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    alignItems: 'center',
+                                    gap: '10px',
+                                  }}
+                                >
+                                  <span style={{ fontSize: '12px', color: '#8E8E8E' }}>
+                                    Horario:
+                                  </span>
+                                  <input
+                                    type="time"
+                                    value={cfg.start}
+                                    onChange={(e) =>
+                                      handleChangeWeekDayField(dayObj.key, 'start', e.target.value)
+                                    }
+                                    className="heritage-input"
+                                    style={{ width: 'auto', padding: '8px 10px' }}
+                                  />
+                                  <span style={{ color: '#8E8E8E' }}>a</span>
+                                  <input
+                                    type="time"
+                                    value={cfg.end}
+                                    onChange={(e) =>
+                                      handleChangeWeekDayField(dayObj.key, 'end', e.target.value)
+                                    }
+                                    className="heritage-input"
+                                    style={{ width: 'auto', padding: '8px 10px' }}
+                                  />
+
+                                  <label
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '6px',
+                                      cursor: 'pointer',
+                                      fontSize: '12px',
+                                      fontWeight: 700,
+                                      color: cfg.hasBreak ? '#B8A36E' : '#CCCCCC',
+                                      padding: '6px 10px',
+                                      border: '1px solid #2A2A2A',
+                                      backgroundColor: '#141414',
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(cfg.hasBreak)}
+                                      onChange={() => handleToggleWeekDayBreak(dayObj.key)}
+                                      style={{ accentColor: '#B8A36E' }}
+                                    />
+                                    Descanso
+                                  </label>
+                                </div>
+                              ) : (
+                                <span style={{ fontSize: '13px', color: '#8E8E8E' }}>
+                                  Cerrado
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Fila de descanso si está marcado en ese día de la semana */}
+                            {cfg.enabled && cfg.hasBreak && (
                               <div
                                 style={{
                                   display: 'flex',
                                   flexWrap: 'wrap',
                                   alignItems: 'center',
                                   gap: '10px',
+                                  backgroundColor: '#141414',
+                                  border: '1px solid #2A2A2A',
+                                  padding: '10px 12px',
                                 }}
                               >
-                                <input
-                                  type="time"
-                                  value={cfg.start}
-                                  onChange={(e) =>
-                                    handleChangeWeekDayTime(dayObj.key, 'start', e.target.value)
-                                  }
-                                  className="heritage-input"
-                                  style={{ width: 'auto', padding: '8px 10px' }}
-                                />
-                                <span style={{ color: '#8E8E8E' }}>a</span>
-                                <input
-                                  type="time"
-                                  value={cfg.end}
-                                  onChange={(e) =>
-                                    handleChangeWeekDayTime(dayObj.key, 'end', e.target.value)
-                                  }
-                                  className="heritage-input"
-                                  style={{ width: 'auto', padding: '8px 10px' }}
-                                />
-                                <span style={{ fontSize: '12px', color: '#B8A36E' }}>
-                                  ({generated.length} citas: {generated.join(', ')})
+                                <span
+                                  style={{
+                                    fontSize: '12px',
+                                    fontWeight: 700,
+                                    color: '#B8A36E',
+                                    textTransform: 'uppercase',
+                                  }}
+                                >
+                                  Descanso (comida):
                                 </span>
+                                <span style={{ fontSize: '12px', color: '#8E8E8E' }}>De</span>
+                                <input
+                                  type="time"
+                                  value={cfg.breakStart || '13:45'}
+                                  onChange={(e) =>
+                                    handleChangeWeekDayField(
+                                      dayObj.key,
+                                      'breakStart',
+                                      e.target.value
+                                    )
+                                  }
+                                  className="heritage-input"
+                                  style={{ width: 'auto', padding: '6px 10px' }}
+                                />
+                                <span style={{ fontSize: '12px', color: '#8E8E8E' }}>a</span>
+                                <input
+                                  type="time"
+                                  value={cfg.breakEnd || '16:15'}
+                                  onChange={(e) =>
+                                    handleChangeWeekDayField(
+                                      dayObj.key,
+                                      'breakEnd',
+                                      e.target.value
+                                    )
+                                  }
+                                  className="heritage-input"
+                                  style={{ width: 'auto', padding: '6px 10px' }}
+                                />
                               </div>
-                            ) : (
-                              <span style={{ fontSize: '13px', color: '#8E8E8E' }}>
-                                Cerrado
-                              </span>
+                            )}
+
+                            {/* Resumen de citas generadas para ese día */}
+                            {cfg.enabled && (
+                              <div style={{ fontSize: '12px', color: '#B8A36E' }}>
+                                {generated.length > 0
+                                  ? `${generated.length} citas: ${generated.join(', ')}`
+                                  : 'Horario o descanso no válido (revisa que el descanso esté dentro del horario).'}
+                              </div>
                             )}
                           </div>
                         );
                       })}
                     </div>
 
-                    {/* B) Habilitar un día extra puntual */}
+                    {/* B) Habilitar un día extra puntual (con apartado de descanso ANTES de crear el día) */}
                     <div
                       style={{
                         borderTop: '1px solid #2A2A2A',
@@ -1567,45 +1780,138 @@ export default function BarberShopPage() {
                       <span className="booking-step-label" style={{ marginBottom: '10px' }}>
                         Habilitar un día extra puntual (ej. un martes o jueves concreto)
                       </span>
+
                       <div
                         style={{
+                          backgroundColor: '#1E1E1E',
+                          border: '1px solid #2A2A2A',
+                          padding: '16px',
                           display: 'flex',
-                          flexWrap: 'wrap',
-                          gap: '10px',
-                          alignItems: 'center',
+                          flexDirection: 'column',
+                          gap: '14px',
                         }}
                       >
-                        <input
-                          type="date"
-                          min={todayIsoMadrid}
-                          value={extraDateInput}
-                          onChange={(e) => setExtraDateInput(e.target.value)}
-                          className="heritage-input"
-                          style={{ width: 'auto', padding: '10px 12px' }}
-                        />
-                        <input
-                          type="time"
-                          value={extraStartInput}
-                          onChange={(e) => setExtraStartInput(e.target.value)}
-                          className="heritage-input"
-                          style={{ width: 'auto', padding: '10px 12px' }}
-                        />
-                        <span style={{ color: '#8E8E8E' }}>a</span>
-                        <input
-                          type="time"
-                          value={extraEndInput}
-                          onChange={(e) => setExtraEndInput(e.target.value)}
-                          className="heritage-input"
-                          style={{ width: 'auto', padding: '10px 12px' }}
-                        />
-                        <button
-                          type="button"
-                          onClick={handleAddExtraDay}
-                          className="btn-outline"
-                          style={{ padding: '11px 16px', borderColor: '#B8A36E', color: '#B8A36E' }}
+                        {/* 1. Fecha y horario general del día extra */}
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: '10px',
+                            alignItems: 'center',
+                          }}
                         >
-                          + Añadir Día Extra
-                        </button>
+                          <input
+                            type="date"
+                            min={todayIsoMadrid}
+                            value={extraDateInput}
+                            onChange={(e) => setExtraDateInput(e.target.value)}
+                            className="heritage-input"
+                            style={{ width: 'auto', padding: '10px 12px' }}
+                          />
+                          <span style={{ fontSize: '13px', color: '#CCCCCC' }}>De</span>
+                          <input
+                            type="time"
+                            value={extraStartInput}
+                            onChange={(e) => setExtraStartInput(e.target.value)}
+                            className="heritage-input"
+                            style={{ width: 'auto', padding: '10px 12px' }}
+                          />
+                          <span style={{ fontSize: '13px', color: '#CCCCCC' }}>a</span>
+                          <input
+                            type="time"
+                            value={extraEndInput}
+                            onChange={(e) => setExtraEndInput(e.target.value)}
+                            className="heritage-input"
+                            style={{ width: 'auto', padding: '10px 12px' }}
+                          />
+                        </div>
+
+                        {/* 2. APARTADO DE DESCANSO ANTES DE CREAR EL DÍA */}
+                        <div
+                          style={{
+                            backgroundColor: '#141414',
+                            border: extraHasBreak
+                              ? '1px solid #B8A36E'
+                              : '1px solid #2A2A2A',
+                            padding: '14px',
+                          }}
+                        >
+                          <label
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '10px',
+                              cursor: 'pointer',
+                              fontWeight: 700,
+                              fontSize: '13px',
+                              color: extraHasBreak ? '#B8A36E' : '#FFFFFF',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={extraHasBreak}
+                              onChange={(e) => setExtraHasBreak(e.target.checked)}
+                              style={{ accentColor: '#B8A36E', width: '16px', height: '16px' }}
+                            />
+                            ¿Quieres poner un descanso en este día? (ej. para ir a comer)
+                          </label>
+
+                          {extraHasBreak && (
+                            <div
+                              style={{
+                                display: 'flex',
+                                flexWrap: 'wrap',
+                                alignItems: 'center',
+                                gap: '10px',
+                                marginTop: '12px',
+                                paddingTop: '12px',
+                                borderTop: '1px solid #2A2A2A',
+                              }}
+                            >
+                              <span style={{ fontSize: '13px', color: '#CCCCCC' }}>
+                                Descanso de
+                              </span>
+                              <input
+                                type="time"
+                                value={extraBreakStart}
+                                onChange={(e) => setExtraBreakStart(e.target.value)}
+                                className="heritage-input"
+                                style={{ width: 'auto', padding: '8px 12px' }}
+                              />
+                              <span style={{ fontSize: '13px', color: '#CCCCCC' }}>a</span>
+                              <input
+                                type="time"
+                                value={extraBreakEnd}
+                                onChange={(e) => setExtraBreakEnd(e.target.value)}
+                                className="heritage-input"
+                                style={{ width: 'auto', padding: '8px 12px' }}
+                              />
+                            </div>
+                          )}
+
+                          {/* Vista previa de los turnos resultantes antes de crear el día */}
+                          <div style={{ fontSize: '12px', color: '#B8A36E', marginTop: '10px' }}>
+                            {previewExtraSlots.length > 0
+                              ? `Vista previa (${previewExtraSlots.length} citas de 45 min): ${previewExtraSlots.join(', ')}`
+                              : 'Con esas horas no cabe ninguna cita de 45 min (revisa inicio, fin o descanso).'}
+                          </div>
+                        </div>
+
+                        {/* 3. Botón para añadir el día extra */}
+                        <div>
+                          <button
+                            type="button"
+                            onClick={handleAddExtraDay}
+                            className="btn-outline"
+                            style={{
+                              padding: '12px 18px',
+                              borderColor: '#B8A36E',
+                              color: '#B8A36E',
+                            }}
+                          >
+                            + Añadir Día Extra
+                          </button>
+                        </div>
                       </div>
                     </div>
 
@@ -1675,7 +1981,11 @@ export default function BarberShopPage() {
                             const isCancelledDay = ov.enabled === false;
                             const ovSlots = isCancelledDay
                               ? []
-                              : generateSlots45Min(ov.start, ov.end);
+                              : generateSlots45Min(ov.start, ov.end, {
+                                  hasBreak: ov.hasBreak,
+                                  breakStart: ov.breakStart,
+                                  breakEnd: ov.breakEnd,
+                                });
                             return (
                               <div
                                 key={ov.date}
@@ -1710,8 +2020,11 @@ export default function BarberShopPage() {
                                     </span>
                                   ) : (
                                     <span style={{ color: '#B8A36E' }}>
-                                      · Día Extra: {ov.start} a {ov.end} ({ovSlots.length} citas:{' '}
-                                      {ovSlots.join(', ')})
+                                      · Día Extra: {formatScheduleRangeLabel(ov)}
+                                      {ov.hasBreak && ov.breakStart && ov.breakEnd
+                                        ? ` (Descanso ${ov.breakStart}–${ov.breakEnd})`
+                                        : ''}{' '}
+                                      · {ovSlots.length} citas: {ovSlots.join(', ')}
                                     </span>
                                   )}
                                 </div>
@@ -2778,7 +3091,7 @@ export default function BarberShopPage() {
                       {d.name}
                     </span>
                     <span style={{ color: '#CCCCCC' }}>
-                      {cfg.enabled ? `${cfg.start} – ${cfg.end}` : 'Cerrado'}
+                      {cfg.enabled ? formatScheduleRangeLabel(cfg) : 'Cerrado'}
                     </span>
                   </React.Fragment>
                 );
