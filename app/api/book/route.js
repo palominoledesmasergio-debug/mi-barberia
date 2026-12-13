@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { google } from 'googleapis';
 
 const ADMIN_EMAILS = [
   'palominoledesmasergio@gmail.com',
@@ -27,6 +28,127 @@ function getSupabaseClients(authHeader) {
 
   const dbClient = serviceKey ? createClient(url, serviceKey) : authClient;
   return { authClient, dbClient, hasServiceKey: Boolean(serviceKey) };
+}
+
+function getGoogleCalendarClient() {
+  const clientEmail = process.env.GOOGLE_CLIENT_EMAIL;
+  const rawPrivateKey = process.env.GOOGLE_PRIVATE_KEY;
+  const calendarId = process.env.GOOGLE_CALENDAR_ID || BARBER_INFO.mainEmail;
+
+  if (!clientEmail || !rawPrivateKey || !calendarId) {
+    return null;
+  }
+
+  const privateKey = rawPrivateKey
+    .replace(/^"|"$/g, '')
+    .replace(/\\n/g, '\n');
+
+  const auth = new google.auth.GoogleAuth({
+    credentials: {
+      client_email: clientEmail,
+      private_key: privateKey,
+    },
+    scopes: ['https://www.googleapis.com/auth/calendar'],
+  });
+
+  const calendar = google.calendar({ version: 'v3', auth });
+  return { calendar, calendarId };
+}
+
+async function createGoogleCalendarEvent({
+  serviceName,
+  clientName,
+  clientPhone,
+  clientEmail,
+  startTimeIso,
+  endTimeIso,
+}) {
+  const gcal = getGoogleCalendarClient();
+  if (!gcal) return { eventId: null, error: 'Faltan variables de Google Calendar en Vercel.' };
+
+  try {
+    const res = await gcal.calendar.events.insert({
+      calendarId: gcal.calendarId,
+      requestBody: {
+        summary: `${serviceName} · ${clientName}`,
+        description: `Cliente: ${clientName}\nTeléfono: ${clientPhone}\nEmail: ${clientEmail || 'No indicado'}\nServicio: ${serviceName}`,
+        location: BARBER_INFO.address,
+        start: {
+          dateTime: startTimeIso,
+          timeZone: 'Europe/Madrid',
+        },
+        end: {
+          dateTime: endTimeIso,
+          timeZone: 'Europe/Madrid',
+        },
+      },
+    });
+    return { eventId: res.data?.id || null, error: null };
+  } catch (err) {
+    console.error('Error creando evento en Google Calendar:', err);
+    return { eventId: null, error: err?.message || 'Error en Google Calendar' };
+  }
+}
+
+async function updateGoogleCalendarEvent({
+  eventId,
+  serviceName,
+  clientName,
+  clientPhone,
+  clientEmail,
+  startTimeIso,
+  endTimeIso,
+}) {
+  const gcal = getGoogleCalendarClient();
+  if (!gcal) return null;
+
+  if (!eventId) {
+    const created = await createGoogleCalendarEvent({
+      serviceName,
+      clientName,
+      clientPhone,
+      clientEmail,
+      startTimeIso,
+      endTimeIso,
+    });
+    return created.eventId;
+  }
+
+  try {
+    await gcal.calendar.events.patch({
+      calendarId: gcal.calendarId,
+      eventId,
+      requestBody: {
+        start: {
+          dateTime: startTimeIso,
+          timeZone: 'Europe/Madrid',
+        },
+        end: {
+          dateTime: endTimeIso,
+          timeZone: 'Europe/Madrid',
+        },
+      },
+    });
+    return eventId;
+  } catch (err) {
+    console.error('Error actualizando evento en Google Calendar:', err);
+    return eventId;
+  }
+}
+
+async function deleteGoogleCalendarEvent(eventId) {
+  if (!eventId) return;
+  const gcal = getGoogleCalendarClient();
+  if (!gcal) return;
+
+  try {
+    await gcal.calendar.events.delete({
+      calendarId: gcal.calendarId,
+      eventId,
+    });
+  } catch (err) {
+    console.error('Error borrando evento en Google Calendar:', err);
+  }
 }
 
 function getMadridDateStr(dateObj = new Date()) {
@@ -403,6 +525,24 @@ export async function POST(req) {
     );
   }
 
+  // Crear evento en tu Google Calendar y guardar su ID
+  const { eventId: googleEventId } = await createGoogleCalendarEvent({
+    serviceName: service.name,
+    clientName,
+    clientPhone: String(clientPhone).trim(),
+    clientEmail: user.email || '',
+    startTimeIso,
+    endTimeIso,
+  });
+
+  if (googleEventId) {
+    await dbClient
+      .from('appointments')
+      .update({ google_event_id: googleEventId })
+      .eq('id', inserted.id);
+    inserted.google_event_id = googleEventId;
+  }
+
   const appointmentWithService = {
     ...inserted,
     services: {
@@ -426,7 +566,11 @@ export async function POST(req) {
   });
 
   return NextResponse.json(
-    { appointment: appointmentWithService, emailSent },
+    {
+      appointment: appointmentWithService,
+      emailSent,
+      calendarSynced: Boolean(googleEventId),
+    },
     { status: 201 }
   );
 }
@@ -444,6 +588,55 @@ export async function PATCH(req) {
   }
 
   const body = await req.json();
+
+  if (body.action === 'sync_missing_calendar') {
+    const nowIso = new Date().toISOString();
+    const { data: missingAppts, error: fetchErr } = await dbClient
+      .from('appointments')
+      .select('*, services(name, price, duration_minutes)')
+      .eq('status', 'confirmed')
+      .is('google_event_id', null)
+      .gte('start_time', nowIso)
+      .order('start_time', { ascending: true });
+
+    if (fetchErr) {
+      return NextResponse.json(
+        { error: 'Error consultando citas pendientes de calendario.' },
+        { status: 500 }
+      );
+    }
+
+    let syncedCount = 0;
+    let lastError = null;
+
+    for (const appt of missingAppts || []) {
+      const { eventId, error } = await createGoogleCalendarEvent({
+        serviceName: appt.services?.name || 'Barbería',
+        clientName: appt.client_name,
+        clientPhone: appt.client_phone,
+        clientEmail: appt.client_email || '',
+        startTimeIso: appt.start_time,
+        endTimeIso: appt.end_time,
+      });
+
+      if (eventId) {
+        await dbClient
+          .from('appointments')
+          .update({ google_event_id: eventId })
+          .eq('id', appt.id);
+        syncedCount += 1;
+      } else if (error) {
+        lastError = error;
+      }
+    }
+
+    return NextResponse.json({
+      ok: true,
+      syncedCount,
+      totalChecked: (missingAppts || []).length,
+      errorDetail: lastError,
+    });
+  }
 
   if (body.action === 'remind_tomorrow_all') {
     const nowIso = new Date().toISOString();
@@ -534,6 +727,16 @@ export async function PATCH(req) {
       new Date(newStartIso).getTime() + durationMins * 60000
     ).toISOString();
 
+    const updatedGoogleEventId = await updateGoogleCalendarEvent({
+      eventId: currentAppt.google_event_id,
+      serviceName: currentAppt.services?.name || 'Barbería',
+      clientName: currentAppt.client_name,
+      clientPhone: currentAppt.client_phone,
+      clientEmail: currentAppt.client_email || '',
+      startTimeIso: newStartIso,
+      endTimeIso: newEndIso,
+    });
+
     const { data: updated, error: updateErr } = await dbClient
       .from('appointments')
       .update({
@@ -542,6 +745,7 @@ export async function PATCH(req) {
         rescheduled_by_barber: true,
         previous_start_time: currentAppt.start_time,
         status: 'confirmed',
+        ...(updatedGoogleEventId ? { google_event_id: updatedGoogleEventId } : {}),
       })
       .eq('id', appointmentId)
       .select('*, services(name, price, duration_minutes)')
@@ -582,17 +786,31 @@ export async function DELETE(req) {
 
   const isAdmin = ADMIN_EMAILS.includes((user.email || '').toLowerCase());
 
+  const { data: existingAppt } = await dbClient
+    .from('appointments')
+    .select('id, user_id, google_event_id')
+    .eq('id', id)
+    .single();
+
+  if (!existingAppt) {
+    return NextResponse.json({ error: 'Cita no encontrada.' }, { status: 404 });
+  }
+
   if (by === 'barber' && isAdmin) {
     await dbClient
       .from('appointments')
       .update({ status: 'cancelled', cancelled_by: 'barber' })
       .eq('id', id);
-  } else {
+    await deleteGoogleCalendarEvent(existingAppt.google_event_id);
+  } else if (existingAppt.user_id === user.id) {
     await dbClient
       .from('appointments')
       .update({ status: 'cancelled', cancelled_by: 'client' })
       .eq('id', id)
       .eq('user_id', user.id);
+    await deleteGoogleCalendarEvent(existingAppt.google_event_id);
+  } else {
+    return NextResponse.json({ error: 'No autorizado.' }, { status: 403 });
   }
 
   return NextResponse.json({ ok: true });
