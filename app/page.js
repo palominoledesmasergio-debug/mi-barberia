@@ -4,17 +4,16 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 
 // =========================================================================
-// EDITA AQUÍ TUS DATOS DE CONTACTO, CORREO DE ADMIN Y FOTOS DE GALERÍA
+// CONFIGURACIÓN DE SERGIO BARBER
 // =========================================================================
 const BARBER_CONFIG = {
   brandName: 'SERGIO BARBER',
   city: 'Alcalá la Real, Jaén',
   address: 'Alcalá la Real, Jaén (23680)',
   email: 'sergiobarber1207@gmail.com',
-  // Pon aquí tu correo Gmail con el que inicias sesión para ver tu Panel de Barbero:
   adminEmails: ['palominoledesmasergio@gmail.com'],
-  phoneDisplay: '+34 644 720 925', // Cambia por tu teléfono real
-  whatsappNumber: '34644720925',   // Tu teléfono con 34 delante, sin espacios ni +
+  phoneDisplay: '+34 644 720 925',
+  whatsappNumber: '34644720925',
   instagramHandle: 'sergioo_baarber',
   instagramUrl: 'https://instagram.com/sergioo_baarber',
   photos: {
@@ -22,7 +21,6 @@ const BARBER_CONFIG = {
     heroFallback:
       'https://images.unsplash.com/photo-1585747860715-2ba37e788b70?auto=format&fit=crop&w=1800&q=80',
   },
-  // Puedes añadir o quitar fotos dentro de cada lista "photos" cuando quieras:
   gallery: [
     {
       id: 'corte-pelo',
@@ -389,7 +387,6 @@ function GalleryCarouselCard({ item, onOpenLightbox }) {
         paddingBottom: '26px',
       }}
     >
-      {/* Contenedor deslizable */}
       <div style={{ position: 'relative', backgroundColor: '#000000' }}>
         <div
           ref={trackRef}
@@ -437,7 +434,6 @@ function GalleryCarouselCard({ item, onOpenLightbox }) {
           ))}
         </div>
 
-        {/* Contador superior derecho (ej. 1 / 3) */}
         {total > 1 && (
           <div
             style={{
@@ -458,7 +454,6 @@ function GalleryCarouselCard({ item, onOpenLightbox }) {
           </div>
         )}
 
-        {/* Flechas izquierda / derecha */}
         {total > 1 && (
           <>
             <button
@@ -518,7 +513,6 @@ function GalleryCarouselCard({ item, onOpenLightbox }) {
           </>
         )}
 
-        {/* Puntos indicadores inferiores */}
         {total > 1 && (
           <div
             style={{
@@ -558,7 +552,6 @@ function GalleryCarouselCard({ item, onOpenLightbox }) {
         )}
       </div>
 
-      {/* Título y subtítulo */}
       <h3
         className="font-heading"
         style={{
@@ -606,7 +599,6 @@ export default function BarberShopPage() {
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
 
-  // Configuración dinámica de horarios (semanal + días extra + días cancelados)
   const [weeklySchedule, setWeeklySchedule] = useState(DEFAULT_WEEKLY_SCHEDULE);
   const [dateOverrides, setDateOverrides] = useState([]);
   const [openDays, setOpenDays] = useState(() =>
@@ -621,7 +613,6 @@ export default function BarberShopPage() {
   const [clientPhone, setClientPhone] = useState('');
   const [userAppointments, setUserAppointments] = useState([]);
 
-  // Estados exclusivos del Panel de Barbero
   const [serverVerifiedAdmin, setServerVerifiedAdmin] = useState(false);
   const [adminUpcoming, setAdminUpcoming] = useState([]);
   const [adminClientCancelled, setAdminClientCancelled] = useState([]);
@@ -629,14 +620,12 @@ export default function BarberShopPage() {
   const [copiedFreeSlotsMsg, setCopiedFreeSlotsMsg] = useState(false);
   const [cancellingDayLoading, setCancellingDayLoading] = useState(false);
 
-  // Estado para cambiar/reprogramar cita a un cliente (cualquier día y hora)
   const [reschedulingAppt, setReschedulingAppt] = useState(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleTime, setRescheduleTime] = useState('');
   const [rescheduleLoading, setRescheduleLoading] = useState(false);
   const [rescheduledToNotify, setRescheduledToNotify] = useState([]);
 
-  // Estado del desplegable de horarios en el Panel de Barbero
   const [scheduleDropdownOpen, setScheduleDropdownOpen] = useState(false);
   const [extraDateInput, setExtraDateInput] = useState('');
   const [extraStartInput, setExtraStartInput] = useState('10:00');
@@ -763,7 +752,7 @@ export default function BarberShopPage() {
           .eq('id', appointmentId)
           .eq('user_id', session.user.id);
       } catch {
-        // Si RLS bloquea el update, ya queda oculto en localStorage
+        // Ignorar
       }
     }
   }
@@ -1695,7 +1684,6 @@ export default function BarberShopPage() {
                VISTA EXCLUSIVA DEL BARBERO
                ===================================================================== */
             <div className="booking-box">
-              {/* Cabecera del barbero */}
               <div
                 style={{
                   display: 'flex',
@@ -1731,7 +1719,6 @@ export default function BarberShopPage() {
                 </button>
               </div>
 
-              {/* 1. AVISOS DE CLIENTES QUE HAN CANCELADO SU CITA */}
               {adminClientCancelled.length > 0 && (
                 <div
                   style={{
@@ -1812,7 +1799,6 @@ export default function BarberShopPage() {
                 </div>
               )}
 
-              {/* 2. AVISO PENDIENTE TRAS CAMBIAR TÚ UNA CITA A UN CLIENTE */}
               {rescheduledToNotify.length > 0 && (
                 <div
                   style={{
@@ -1886,7 +1872,6 @@ export default function BarberShopPage() {
                 </div>
               )}
 
-              {/* 3. AVISO PENDIENTE TRAS CANCELAR TÚ A UN CLIENTE */}
               {barberCancelledToNotify.length > 0 && (
                 <div
                   style={{
@@ -1957,7 +1942,7 @@ export default function BarberShopPage() {
                 </div>
               )}
 
-              {/* 4. DESPLEGABLE PARA CAMBIAR HORARIOS, DESCANSOS, DÍAS EXTRA O CANCELAR DÍAS */}
+              {/* DESPLEGABLE PARA CAMBIAR HORARIOS */}
               <div
                 style={{
                   border: '1px solid #2A2A2A',
@@ -2014,7 +1999,6 @@ export default function BarberShopPage() {
                       la tarde.
                     </p>
 
-                    {/* A) Horario semanal fijo (con opción de descanso por día) */}
                     <div
                       style={{
                         display: 'flex',
@@ -2144,7 +2128,6 @@ export default function BarberShopPage() {
                               )}
                             </div>
 
-                            {/* Fila de descanso si está marcado en ese día de la semana */}
                             {cfg.enabled && cfg.hasBreak && (
                               <div
                                 style={{
@@ -2198,7 +2181,6 @@ export default function BarberShopPage() {
                               </div>
                             )}
 
-                            {/* Resumen de citas generadas para ese día */}
                             {cfg.enabled && (
                               <div style={{ fontSize: '12px', color: '#B8A36E' }}>
                                 {generated.length > 0
@@ -2211,7 +2193,6 @@ export default function BarberShopPage() {
                       })}
                     </div>
 
-                    {/* B) Habilitar un día extra puntual */}
                     <div
                       style={{
                         borderTop: '1px solid #2A2A2A',
@@ -2353,7 +2334,6 @@ export default function BarberShopPage() {
                       </div>
                     </div>
 
-                    {/* C) Cancelar / Cerrar un día de trabajo concreto */}
                     <div
                       style={{
                         borderTop: '1px solid #2A2A2A',
@@ -2402,7 +2382,6 @@ export default function BarberShopPage() {
                       </div>
                     </div>
 
-                    {/* D) Lista de excepciones activas */}
                     {dateOverrides.length > 0 && (
                       <div
                         style={{
@@ -2507,7 +2486,7 @@ export default function BarberShopPage() {
                 )}
               </div>
 
-              {/* 5. VISOR DETALLADO DEL DÍA */}
+              {/* VISOR DETALLADO DEL DÍA */}
               <div
                 style={{
                   backgroundColor: '#141414',
@@ -2764,7 +2743,6 @@ export default function BarberShopPage() {
                 )}
               </div>
 
-              {/* 6. FORMULARIO PARA REPROGRAMAR CITA */}
               {reschedulingAppt && (
                 <form
                   id="reschedule-editor"
@@ -2855,7 +2833,6 @@ export default function BarberShopPage() {
                 </form>
               )}
 
-              {/* 7. AGENDA COMPLETA DE TODAS LAS CITAS RESERVADAS */}
               <span className="booking-step-label" style={{ marginBottom: '14px' }}>
                 Todas las Citas Reservadas ({adminUpcoming.length})
               </span>
@@ -3001,10 +2978,9 @@ export default function BarberShopPage() {
             </div>
           ) : (
             /* =====================================================================
-               VISTA DE CLIENTES: DOS BLOQUES BIEN SEPARADOS (RESERVAR + MIS CITAS)
+               VISTA DE CLIENTES
                ===================================================================== */
             <div>
-              {/* BLOQUE 1: FORMULARIO PARA RESERVAR NUEVA CITA */}
               <div className="booking-box">
                 <div
                   style={{
@@ -3100,7 +3076,6 @@ export default function BarberShopPage() {
                 )}
 
                 <form onSubmit={handleConfirmBooking}>
-                  {/* PASO 1 */}
                   <div style={{ marginBottom: '36px' }}>
                     <span className="booking-step-label" style={{ marginBottom: '14px' }}>
                       Paso 1 · Elige tu servicio
@@ -3134,7 +3109,6 @@ export default function BarberShopPage() {
                     </div>
                   </div>
 
-                  {/* PASO 2 */}
                   <div style={{ marginBottom: '36px' }}>
                     <span className="booking-step-label" style={{ marginBottom: '14px' }}>
                       Paso 2 · Elige día disponible
@@ -3171,7 +3145,6 @@ export default function BarberShopPage() {
                     )}
                   </div>
 
-                  {/* PASO 3 */}
                   <div style={{ marginBottom: '36px' }}>
                     <span className="booking-step-label" style={{ marginBottom: '14px' }}>
                       Paso 3 · Elige hora libre
@@ -3199,7 +3172,6 @@ export default function BarberShopPage() {
                     </div>
                   </div>
 
-                  {/* PASO 4 */}
                   <div style={{ marginBottom: '32px' }}>
                     <label
                       htmlFor="clientPhone"
@@ -3241,7 +3213,6 @@ export default function BarberShopPage() {
                 </form>
               </div>
 
-              {/* BLOQUE 2 (SEPARADO): MIS CITAS PENDIENTES */}
               <div
                 id="mis-citas"
                 className="booking-box"
