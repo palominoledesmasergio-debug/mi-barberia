@@ -639,6 +639,8 @@ export default function BarberShopPage() {
   const [remindTomorrowBanner, setRemindTomorrowBanner] = useState('');
   const [syncingCalendarLoading, setSyncingCalendarLoading] = useState(false);
   const [syncCalendarBanner, setSyncCalendarBanner] = useState('');
+  const [testingNotifLoading, setTestingNotifLoading] = useState(false);
+  const [testNotifBanner, setTestNotifBanner] = useState('');
 
   const [reschedulingAppt, setReschedulingAppt] = useState(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
@@ -662,6 +664,7 @@ export default function BarberShopPage() {
   const [feedback, setFeedback] = useState({
     type: '',
     text: '',
+    warning: '',
     calendarUrl: '',
     appointmentData: null,
   });
@@ -675,7 +678,6 @@ export default function BarberShopPage() {
           .includes(session.user.email.toLowerCase())
     );
 
-  // Actualizar reloj interno cada 30 segundos para ocultar automáticamente citas ya pasadas
   useEffect(() => {
     const timer = setInterval(() => {
       setNowMs(Date.now());
@@ -804,6 +806,36 @@ export default function BarberShopPage() {
       }
     } catch {
       // No es admin
+    }
+  }
+
+  async function handleTestBarberNotification() {
+    if (!session) return;
+    setTestingNotifLoading(true);
+    setTestNotifBanner('');
+    try {
+      const res = await fetch('/api/book', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ action: 'test_notification' }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setTestNotifBanner(
+          `Error enviando correo: ${data.error || 'Revisa BREVO_API_KEY en Vercel'}`
+        );
+      } else {
+        setTestNotifBanner(
+          '¡Enviado! Revisa la bandeja de entrada (o carpeta Spam) de sergiobarbero1207@gmail.com.'
+        );
+      }
+    } catch {
+      setTestNotifBanner('Error de conexión al probar la notificación.');
+    } finally {
+      setTestingNotifLoading(false);
     }
   }
 
@@ -1264,12 +1296,13 @@ export default function BarberShopPage() {
 
   async function handleConfirmBooking(e) {
     e.preventDefault();
-    setFeedback({ type: '', text: '', calendarUrl: '', appointmentData: null });
+    setFeedback({ type: '', text: '', warning: '', calendarUrl: '', appointmentData: null });
 
     if (!session) {
       setFeedback({
         type: 'error',
         text: 'Inicia sesión con Google antes de reservar.',
+        warning: '',
         calendarUrl: '',
         appointmentData: null,
       });
@@ -1279,6 +1312,7 @@ export default function BarberShopPage() {
       setFeedback({
         type: 'error',
         text: 'Selecciona servicio, día y hora libre.',
+        warning: '',
         calendarUrl: '',
         appointmentData: null,
       });
@@ -1288,6 +1322,7 @@ export default function BarberShopPage() {
       setFeedback({
         type: 'error',
         text: 'El número de teléfono es obligatorio (mínimo 9 dígitos).',
+        warning: '',
         calendarUrl: '',
         appointmentData: null,
       });
@@ -1315,6 +1350,7 @@ export default function BarberShopPage() {
         setFeedback({
           type: 'error',
           text: data.error || 'Error al confirmar la cita.',
+          warning: '',
           calendarUrl: '',
           appointmentData: null,
         });
@@ -1330,10 +1366,15 @@ export default function BarberShopPage() {
           : null;
 
         const calendarUrl = apptPayload ? buildGoogleCalendarUrl(apptPayload) : '';
+        const warningText =
+          data.barberNotified === false && data.barberNotificationError
+            ? `Aviso email barbero: ${data.barberNotificationError}`
+            : '';
 
         setFeedback({
           type: 'success',
           text: `Cita confirmada para el ${selectedDay.label} a las ${selectedTime}.`,
+          warning: warningText,
           calendarUrl,
           appointmentData: apptPayload,
         });
@@ -1346,6 +1387,7 @@ export default function BarberShopPage() {
       setFeedback({
         type: 'error',
         text: 'Error de conexión al reservar.',
+        warning: '',
         calendarUrl: '',
         appointmentData: null,
       });
@@ -1373,7 +1415,6 @@ export default function BarberShopPage() {
     }
   }
 
-  // Filtrar en tiempo real para que las citas ya pasadas desaparezcan de ambos paneles
   const activeAdminUpcoming = adminUpcoming.filter((appt) =>
     isAppointmentStillActive(appt, nowMs)
   );
@@ -1842,6 +1883,64 @@ export default function BarberShopPage() {
                 <button type="button" onClick={handleLogout} className="btn-outline">
                   Cerrar Sesión
                 </button>
+              </div>
+
+              {/* NOTIFICACIONES DE NUEVAS CITAS AL CORREO */}
+              <div
+                style={{
+                  backgroundColor: '#1E1E1E',
+                  border: '1px solid #B8A36E',
+                  padding: '20px',
+                  marginBottom: '24px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '14px',
+                  }}
+                >
+                  <div>
+                    <span className="booking-step-label" style={{ marginBottom: '4px' }}>
+                      Aviso de Nuevas Citas por Email
+                    </span>
+                    <p style={{ color: '#CCCCCC', fontSize: '13px' }}>
+                      Cada vez que alguien reserve, te llegará un correo automático a{' '}
+                      <strong style={{ color: '#FFFFFF' }}>sergiobarbero1207@gmail.com</strong>.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={testingNotifLoading}
+                    onClick={handleTestBarberNotification}
+                    className="btn-outline"
+                    style={{
+                      padding: '12px 18px',
+                      borderColor: '#B8A36E',
+                      color: '#B8A36E',
+                    }}
+                  >
+                    {testingNotifLoading ? 'Enviando prueba...' : 'Enviar correo de prueba'}
+                  </button>
+                </div>
+
+                {testNotifBanner && (
+                  <p
+                    style={{
+                      color: testNotifBanner.startsWith('Error') ? '#FF8A8A' : '#B8A36E',
+                      fontWeight: 700,
+                      fontSize: '13px',
+                      marginTop: '12px',
+                      paddingTop: '10px',
+                      borderTop: '1px solid #2A2A2A',
+                    }}
+                  >
+                    {testNotifBanner}
+                  </p>
+                )}
               </div>
 
               {/* SINCRONIZACIÓN AUTOMÁTICA CON APPLE CALENDAR Y GOOGLE CALENDAR */}
@@ -3335,6 +3434,11 @@ export default function BarberShopPage() {
                     <p style={{ fontWeight: 700, marginBottom: feedback.calendarUrl ? '16px' : '0' }}>
                       {feedback.text}
                     </p>
+                    {feedback.warning && (
+                      <p style={{ fontSize: '12px', color: '#FF8A8A', marginBottom: '14px' }}>
+                        {feedback.warning}
+                      </p>
+                    )}
                     {feedback.calendarUrl && (
                       <div
                         style={{
