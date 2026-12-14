@@ -404,6 +404,7 @@ function GalleryCarouselCard({ item, onOpenLightbox }) {
 
   return (
     <div
+      className="gallery-card-anim"
       style={{
         textAlign: 'center',
         backgroundColor: '#1A1A1A',
@@ -833,7 +834,7 @@ export default function BarberShopPage() {
         setAdminAllAppointments(allRows);
       }
     } catch {
-      // Si RLS limita la lectura directa, usaremos las citas ya cargadas en el panel
+      // Si RLS limita la lectura directa, se usan las citas ya cargadas en el panel
     }
   }
 
@@ -1573,6 +1574,95 @@ export default function BarberShopPage() {
 
   return (
     <div>
+      {/* ANIMACIONES SUAVES DE LA WEB Y MODALES */}
+      <style jsx global>{`
+        @keyframes barberFadeScale {
+          from {
+            opacity: 0;
+            transform: translateY(10px) scale(0.985);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0) scale(1);
+          }
+        }
+
+        @keyframes barberFadeIn {
+          from {
+            opacity: 0;
+          }
+          to {
+            opacity: 1;
+          }
+        }
+
+        @keyframes barberSlideDown {
+          from {
+            opacity: 0;
+            transform: translateY(-6px);
+          }
+          to {
+            opacity: 1;
+            transform: translateY(0);
+          }
+        }
+
+        .barber-backdrop-anim {
+          animation: barberFadeIn 0.18s ease-out forwards;
+        }
+
+        .barber-modal-anim {
+          animation: barberFadeScale 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        .barber-slide-anim {
+          animation: barberSlideDown 0.22s ease-out forwards;
+        }
+
+        .select-tile,
+        .btn-primary,
+        .btn-outline,
+        .gallery-card-anim {
+          transition:
+            background-color 0.2s ease,
+            border-color 0.2s ease,
+            color 0.2s ease,
+            transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+            box-shadow 0.22s ease;
+        }
+
+        .select-tile:hover:not(:disabled),
+        .btn-primary:hover:not(:disabled),
+        .btn-outline:hover:not(:disabled) {
+          transform: translateY(-2px);
+        }
+
+        .select-tile:active:not(:disabled),
+        .btn-primary:active:not(:disabled),
+        .btn-outline:active:not(:disabled) {
+          transform: translateY(0) scale(0.98);
+        }
+
+        .gallery-card-anim:hover {
+          transform: translateY(-3px);
+          border-color: #B8A36E !important;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .barber-backdrop-anim,
+          .barber-modal-anim,
+          .barber-slide-anim,
+          .select-tile,
+          .btn-primary,
+          .btn-outline,
+          .gallery-card-anim {
+            animation: none !important;
+            transition: none !important;
+            transform: none !important;
+          }
+        }
+      `}</style>
+
       {/* 1. TOP NAVIGATION (#000000, height 80px) */}
       <header className="top-nav">
         <div className="container-heritage top-nav-inner">
@@ -1685,6 +1775,7 @@ export default function BarberShopPage() {
 
         {mobileMenuOpen && (
           <div
+            className="barber-slide-anim"
             style={{
               backgroundColor: '#000000',
               borderTop: '1px solid #2A2A2A',
@@ -1732,6 +1823,7 @@ export default function BarberShopPage() {
       {/* MODAL BUSCADOR DE CLIENTES (CITAS PRÓXIMAS E HISTORIAL) */}
       {isAdmin && clientSearchOpen && (
         <div
+          className="barber-backdrop-anim"
           onClick={() => setClientSearchOpen(false)}
           style={{
             position: 'fixed',
@@ -1746,6 +1838,7 @@ export default function BarberShopPage() {
           }}
         >
           <div
+            className="barber-modal-anim"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
@@ -1849,6 +1942,8 @@ export default function BarberShopPage() {
 
                 {activeSearchedClient && (
                   <div
+                    key={activeSearchedClient.key}
+                    className="barber-slide-anim"
                     style={{
                       backgroundColor: '#1E1E1E',
                       border: '1px solid #2A2A2A',
@@ -2090,7 +2185,7 @@ export default function BarberShopPage() {
         />
 
         <div
-          className="container-heritage"
+          className="container-heritage barber-modal-anim"
           style={{
             position: 'relative',
             zIndex: 2,
@@ -2161,6 +2256,7 @@ export default function BarberShopPage() {
       {/* VISOR AMPLIADO DE FOTO DE GALERÍA CON NAVEGACIÓN */}
       {lightboxState && (
         <div
+          className="barber-backdrop-anim"
           onClick={() => setLightboxState(null)}
           style={{
             position: 'fixed',
@@ -2179,6 +2275,7 @@ export default function BarberShopPage() {
             const currentPhoto = item.photos[index] || item.photos[0];
             return (
               <div
+                className="barber-modal-anim"
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   maxWidth: '540px',
@@ -2472,6 +2569,7 @@ export default function BarberShopPage() {
 
                 {syncCalendarBanner && (
                   <p
+                    className="barber-slide-anim"
                     style={{
                       color: '#B8A36E',
                       fontWeight: 700,
@@ -2534,6 +2632,7 @@ export default function BarberShopPage() {
 
                 {remindTomorrowBanner && (
                   <p
+                    className="barber-slide-anim"
                     style={{
                       color: '#B8A36E',
                       fontWeight: 700,
@@ -2622,6 +2721,7 @@ export default function BarberShopPage() {
 
               {activeAdminClientCancelled.length > 0 && (
                 <div
+                  className="barber-slide-anim"
                   style={{
                     backgroundColor: '#2A1215',
                     border: '1px solid #8B2635',
@@ -2702,6 +2802,7 @@ export default function BarberShopPage() {
 
               {rescheduledToNotify.length > 0 && (
                 <div
+                  className="barber-slide-anim"
                   style={{
                     backgroundColor: '#1E1E1E',
                     border: '1px solid #B8A36E',
@@ -2775,6 +2876,7 @@ export default function BarberShopPage() {
 
               {barberCancelledToNotify.length > 0 && (
                 <div
+                  className="barber-slide-anim"
                   style={{
                     backgroundColor: '#1E1E1E',
                     border: '1px solid #B8A36E',
@@ -2886,6 +2988,7 @@ export default function BarberShopPage() {
 
                 {scheduleDropdownOpen && (
                   <div
+                    className="barber-slide-anim"
                     style={{
                       borderTop: '1px solid #2A2A2A',
                       padding: '20px 18px',
@@ -3031,6 +3134,7 @@ export default function BarberShopPage() {
 
                             {cfg.enabled && cfg.hasBreak && (
                               <div
+                                className="barber-slide-anim"
                                 style={{
                                   display: 'flex',
                                   flexWrap: 'wrap',
@@ -3180,6 +3284,7 @@ export default function BarberShopPage() {
 
                           {extraHasBreak && (
                             <div
+                              className="barber-slide-anim"
                               style={{
                                 display: 'flex',
                                 flexWrap: 'wrap',
@@ -3363,6 +3468,7 @@ export default function BarberShopPage() {
 
                     {scheduleSavedMsg && (
                       <p
+                        className="barber-slide-anim"
                         style={{
                           color: '#B8A36E',
                           fontWeight: 700,
@@ -3478,7 +3584,7 @@ export default function BarberShopPage() {
                 )}
 
                 {selectedDay && (
-                  <div>
+                  <div key={selectedDay.isoDate} className="barber-slide-anim">
                     <div
                       style={{
                         fontSize: '13px',
@@ -3543,6 +3649,7 @@ export default function BarberShopPage() {
               {reschedulingAppt && (
                 <form
                   id="reschedule-editor"
+                  className="barber-slide-anim"
                   onSubmit={handleConfirmReschedule}
                   style={{
                     backgroundColor: '#1E1E1E',
@@ -3672,6 +3779,7 @@ export default function BarberShopPage() {
 
                 {appointmentsDropdownOpen && (
                   <div
+                    className="barber-slide-anim"
                     style={{
                       borderTop: '1px solid #2A2A2A',
                       padding: '20px 18px',
@@ -3862,6 +3970,7 @@ export default function BarberShopPage() {
 
                 {feedback.text && (
                   <div
+                    className="barber-slide-anim"
                     style={{
                       padding: '22px',
                       marginBottom: '32px',
