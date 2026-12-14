@@ -1577,6 +1577,31 @@ export default function BarberShopPage() {
     <div>
       {/* ANIMACIONES SUAVES DE LA WEB Y MODALES */}
       <style jsx global>{`
+        @keyframes barberHeartbeat {
+          0%, 100% {
+            transform: scale(1);
+            box-shadow: 0 0 0 0 rgba(184, 163, 110, 0.45);
+          }
+          50% {
+            transform: scale(1.04);
+            box-shadow: 0 0 0 10px rgba(184, 163, 110, 0);
+          }
+        }
+
+        .barber-pulse-btn {
+          animation: barberHeartbeat 2.2s ease-in-out infinite;
+        }
+
+        .barber-pulse-btn:hover {
+          animation-play-state: paused;
+          transform: translateY(-2px) scale(1.03);
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .barber-pulse-btn {
+            animation: none !important;
+          }
+        }
         @keyframes barberFadeScale {
           from {
             opacity: 0;
@@ -2224,7 +2249,7 @@ export default function BarberShopPage() {
           >
             <TextGenerateEffect words="El Arte Clásico del Corte Masculino" />
           </h1>
-          <a href="#reservar" className="btn-primary">
+          <a href="#reservar" className="btn-primary barber-pulse-btn">
             Reservar Mi Cita
           </a>
         </div>
