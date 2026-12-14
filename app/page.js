@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { TextGenerateEffect } from '../components/ui/text-generate-effect';
 
 // =========================================================================
 // CONFIGURACIÓN DE SERGIO BARBER
@@ -2221,7 +2222,7 @@ export default function BarberShopPage() {
               marginBottom: '28px',
             }}
           >
-            El Arte Clásico del Corte Masculino
+            <TextGenerateEffect words="El Arte Clásico del Corte Masculino" />
           </h1>
           <a href="#reservar" className="btn-primary">
             Reservar Mi Cita
