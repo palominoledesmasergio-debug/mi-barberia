@@ -1612,7 +1612,33 @@ export default function BarberShopPage() {
             transform: scaleX(1);
           }
         }
+        .reserva-underline-word {
+          position: relative;
+          display: inline-block;
+        }
 
+        .reserva-underline-word::after {
+          content: '';
+          position: absolute;
+          left: 0;
+          right: 0;
+          bottom: -5px;
+          height: 3.5px;
+          background-color: #B8A36E;
+          transform: scaleX(0);
+          transform-origin: left center;
+        }
+
+        .reserva-underline-word.is-visible::after {
+          animation: barberUnderlineDraw 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .reserva-underline-word::after {
+            animation: none !important;
+            transform: scaleX(1) !important;
+          }
+        }
         .cortes-underline-word {
           position: relative;
           display: inline-block;
@@ -2503,8 +2529,28 @@ export default function BarberShopPage() {
       >
         <div className="container-heritage">
           <div className="section-header-center">
-            <h2 className="section-h2">
-              {isAdmin ? 'Panel de Gestión del Barbero' : 'Reserva tu cita online'}
+            <h2 ref={reservaHeadingRef} className="section-h2">
+              {isAdmin ? (
+                'Panel de Gestión del Barbero'
+              ) : (
+                <>
+                  <span
+                    className={`reserva-underline-word ${
+                      reservaUnderlined ? 'is-visible' : ''
+                    }`}
+                  >
+                    Reserva
+                  </span>{' '}
+                  tu cita{' '}
+                  <span
+                    className={`reserva-underline-word ${
+                      reservaUnderlined ? 'is-visible' : ''
+                    }`}
+                  >
+                    online
+                  </span>
+                </>
+              )}
             </h2>
             <p className="section-subtitle">
               {isAdmin
