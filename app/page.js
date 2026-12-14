@@ -3,7 +3,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { TextGenerateEffect } from '../components/ui/text-generate-effect';
-import React, { useState, useEffect, useRef } from 'react';
 
 // =========================================================================
 // CONFIGURACIÓN DE SERGIO BARBER
