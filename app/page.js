@@ -1631,7 +1631,7 @@ export default function BarberShopPage() {
         }
 
         .cortes-underline-word.is-visible::after {
-          animation: barberUnderlineDraw 1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+          animation: barberUnderlineDraw 2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
 
         @media (prefers-reduced-motion: reduce) {
