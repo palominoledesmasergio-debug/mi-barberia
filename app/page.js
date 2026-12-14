@@ -345,6 +345,15 @@ function isAppointmentStillActive(appt, nowMs) {
   return endMs > nowMs;
 }
 
+function normalizeText(str) {
+  return (str || '')
+    .toString()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
 function SmartPhoto({ src, fallback, alt, className, style, loading = 'eager' }) {
   const [imgSrc, setImgSrc] = useState(src);
 
@@ -632,6 +641,7 @@ export default function BarberShopPage() {
   const [serverVerifiedAdmin, setServerVerifiedAdmin] = useState(false);
   const [adminUpcoming, setAdminUpcoming] = useState([]);
   const [adminClientCancelled, setAdminClientCancelled] = useState([]);
+  const [adminAllAppointments, setAdminAllAppointments] = useState([]);
   const [barberCancelledToNotify, setBarberCancelledToNotify] = useState([]);
   const [copiedFreeSlotsMsg, setCopiedFreeSlotsMsg] = useState(false);
   const [copiedAppleUrlMsg, setCopiedAppleUrlMsg] = useState(false);
@@ -640,6 +650,11 @@ export default function BarberShopPage() {
   const [remindTomorrowBanner, setRemindTomorrowBanner] = useState('');
   const [syncingCalendarLoading, setSyncingCalendarLoading] = useState(false);
   const [syncCalendarBanner, setSyncCalendarBanner] = useState('');
+
+  // Buscador de clientes desde la lupa del menú
+  const [clientSearchOpen, setClientSearchOpen] = useState(false);
+  const [clientSearchQuery, setClientSearchQuery] = useState('');
+  const [selectedClientKey, setSelectedClientKey] = useState('');
 
   const [reschedulingAppt, setReschedulingAppt] = useState(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
@@ -703,6 +718,8 @@ export default function BarberShopPage() {
         setServerVerifiedAdmin(false);
         setAdminUpcoming([]);
         setAdminClientCancelled([]);
+        setAdminAllAppointments([]);
+        setClientSearchOpen(false);
       }
     });
 
@@ -805,6 +822,18 @@ export default function BarberShopPage() {
       }
     } catch {
       // No es admin
+    }
+
+    try {
+      const { data: allRows } = await supabase
+        .from('appointments')
+        .select('*, services(name, price)')
+        .order('start_time', { ascending: false });
+      if (Array.isArray(allRows)) {
+        setAdminAllAppointments(allRows);
+      }
+    } catch {
+      // Si RLS limita la lectura directa, usaremos las citas ya cargadas en el panel
     }
   }
 
@@ -1258,6 +1287,8 @@ export default function BarberShopPage() {
     setServerVerifiedAdmin(false);
     setAdminUpcoming([]);
     setAdminClientCancelled([]);
+    setAdminAllAppointments([]);
+    setClientSearchOpen(false);
   }
 
   const digitsCount = clientPhone.replace(/\D/g, '').length;
@@ -1394,6 +1425,93 @@ export default function BarberShopPage() {
     isAppointmentStillActive(appt, nowMs)
   );
 
+  // Agrupación de clientes para el buscador de la lupa
+  const clientDirectory = (() => {
+    const combinedMap = new Map();
+    const sourceList = [
+      ...adminAllAppointments,
+      ...adminUpcoming,
+      ...adminClientCancelled,
+    ];
+
+    sourceList.forEach((appt) => {
+      if (!appt) return;
+      const phoneKey = (appt.client_phone || '').replace(/\D/g, '');
+      const emailKey = normalizeText(appt.client_email);
+      const nameKey = normalizeText(appt.client_name);
+      const key =
+        appt.user_id ||
+        emailKey ||
+        phoneKey ||
+        nameKey ||
+        appt.id;
+
+      const existing = combinedMap.get(key) || {
+        key,
+        name: appt.client_name || 'Cliente',
+        phone: appt.client_phone || '',
+        email: appt.client_email || '',
+        appointmentsMap: new Map(),
+      };
+
+      if (!existing.name && appt.client_name) existing.name = appt.client_name;
+      if (!existing.phone && appt.client_phone) existing.phone = appt.client_phone;
+      if (!existing.email && appt.client_email) existing.email = appt.client_email;
+      if (appt.id) {
+        existing.appointmentsMap.set(appt.id, appt);
+      }
+
+      combinedMap.set(key, existing);
+    });
+
+    return Array.from(combinedMap.values())
+      .map((entry) => {
+        const allAppts = Array.from(entry.appointmentsMap.values()).sort(
+          (a, b) => new Date(b.start_time).getTime() - new Date(a.start_time).getTime()
+        );
+        const upcomingAppts = allAppts
+          .filter(
+            (item) => item.status === 'confirmed' && isAppointmentStillActive(item, nowMs)
+          )
+          .sort(
+            (a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime()
+          );
+        const historyAppts = allAppts.filter(
+          (item) => !(item.status === 'confirmed' && isAppointmentStillActive(item, nowMs))
+        );
+
+        return {
+          key: entry.key,
+          name: entry.name,
+          phone: entry.phone,
+          email: entry.email,
+          upcomingAppts,
+          historyAppts,
+          totalCount: allAppts.length,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  })();
+
+  const filteredClients = clientDirectory.filter((c) => {
+    const q = normalizeText(clientSearchQuery);
+    if (!q) return true;
+    const digitsQ = clientSearchQuery.replace(/\D/g, '');
+    const phoneMatch = digitsQ
+      ? (c.phone || '').replace(/\D/g, '').includes(digitsQ)
+      : false;
+    return (
+      normalizeText(c.name).includes(q) ||
+      normalizeText(c.email).includes(q) ||
+      phoneMatch
+    );
+  });
+
+  const activeSearchedClient =
+    clientDirectory.find((c) => c.key === selectedClientKey) ||
+    filteredClients[0] ||
+    null;
+
   const todayIsoMadrid = getTodayIsoMadrid();
   const currentMinutesMadrid = getCurrentMinutesMadrid();
 
@@ -1479,24 +1597,90 @@ export default function BarberShopPage() {
             </a>
           </nav>
 
-          <div className="nav-cta-desktop">
+          <div
+            className="nav-cta-desktop"
+            style={{ display: 'flex', alignItems: 'center', gap: '10px' }}
+          >
+            {isAdmin && (
+              <button
+                type="button"
+                aria-label="Buscar clientes"
+                title="Buscar clientes"
+                onClick={() => setClientSearchOpen(true)}
+                className="btn-outline"
+                style={{
+                  padding: '11px 14px',
+                  borderColor: '#B8A36E',
+                  color: '#B8A36E',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#B8A36E"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </button>
+            )}
             <a href="#reservar" className="btn-primary" style={{ padding: '12px 24px' }}>
               {isAdmin ? 'Gestionar Citas' : 'Pedir Cita'}
             </a>
           </div>
 
-          <button
-            type="button"
-            aria-label="Abrir menú"
-            className="mobile-menu-btn"
-            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          >
-            <svg width="24" height="18" viewBox="0 0 24 18" fill="none">
-              <line x1="0" y1="1.5" x2="24" y2="1.5" stroke="#FFFFFF" strokeWidth="2.2" />
-              <line x1="0" y1="9" x2="24" y2="9" stroke="#FFFFFF" strokeWidth="2.2" />
-              <line x1="0" y1="16.5" x2="24" y2="16.5" stroke="#FFFFFF" strokeWidth="2.2" />
-            </svg>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {isAdmin && (
+              <button
+                type="button"
+                aria-label="Buscar clientes"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setClientSearchOpen(true);
+                }}
+                className="mobile-menu-btn"
+                style={{
+                  borderColor: '#B8A36E',
+                  padding: '8px 10px',
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#B8A36E"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="11" cy="11" r="8" />
+                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                </svg>
+              </button>
+            )}
+
+            <button
+              type="button"
+              aria-label="Abrir menú"
+              className="mobile-menu-btn"
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+            >
+              <svg width="24" height="18" viewBox="0 0 24 18" fill="none">
+                <line x1="0" y1="1.5" x2="24" y2="1.5" stroke="#FFFFFF" strokeWidth="2.2" />
+                <line x1="0" y1="9" x2="24" y2="9" stroke="#FFFFFF" strokeWidth="2.2" />
+                <line x1="0" y1="16.5" x2="24" y2="16.5" stroke="#FFFFFF" strokeWidth="2.2" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {mobileMenuOpen && (
@@ -1525,12 +1709,350 @@ export default function BarberShopPage() {
             <a href="#contacto" className="nav-link" onClick={() => setMobileMenuOpen(false)}>
               Ubicación
             </a>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setClientSearchOpen(true);
+                }}
+                className="btn-outline"
+                style={{ borderColor: '#B8A36E', color: '#B8A36E' }}
+              >
+                Buscar Clientes (Lupa)
+              </button>
+            )}
             <a href="#reservar" className="btn-primary" onClick={() => setMobileMenuOpen(false)}>
               {isAdmin ? 'Gestionar Citas' : 'Pedir Cita'}
             </a>
           </div>
         )}
       </header>
+
+      {/* MODAL BUSCADOR DE CLIENTES (CITAS PRÓXIMAS E HISTORIAL) */}
+      {isAdmin && clientSearchOpen && (
+        <div
+          onClick={() => setClientSearchOpen(false)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0, 0, 0, 0.88)',
+            zIndex: 1100,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            overflowY: 'auto',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '720px',
+              maxHeight: '88vh',
+              overflowY: 'auto',
+              backgroundColor: '#141414',
+              border: '1px solid #B8A36E',
+              padding: '24px',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: '12px',
+                paddingBottom: '16px',
+                marginBottom: '20px',
+                borderBottom: '1px solid #2A2A2A',
+              }}
+            >
+              <div>
+                <span className="booking-step-label" style={{ marginBottom: '4px' }}>
+                  Buscador de Clientes
+                </span>
+                <h3
+                  className="font-heading"
+                  style={{
+                    fontSize: '20px',
+                    fontWeight: 800,
+                    color: '#FFFFFF',
+                    textTransform: 'uppercase',
+                  }}
+                >
+                  Citas Próximas e Historial
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setClientSearchOpen(false)}
+                className="btn-outline"
+                style={{ padding: '8px 14px' }}
+              >
+                Cerrar ✕
+              </button>
+            </div>
+
+            <div style={{ marginBottom: '18px' }}>
+              <input
+                type="search"
+                autoFocus
+                value={clientSearchQuery}
+                onChange={(e) => {
+                  setClientSearchQuery(e.target.value);
+                  setSelectedClientKey('');
+                }}
+                placeholder="Busca por nombre, teléfono o correo..."
+                className="heritage-input"
+              />
+            </div>
+
+            {filteredClients.length === 0 ? (
+              <p style={{ color: '#8E8E8E', fontSize: '14px', padding: '12px 0' }}>
+                No se ha encontrado ningún cliente con esa búsqueda.
+              </p>
+            ) : (
+              <>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    marginBottom: '22px',
+                  }}
+                >
+                  {filteredClients.slice(0, 12).map((client) => {
+                    const isSelected = activeSearchedClient?.key === client.key;
+                    return (
+                      <button
+                        key={client.key}
+                        type="button"
+                        onClick={() => setSelectedClientKey(client.key)}
+                        className={`select-tile ${isSelected ? 'active' : ''}`}
+                        style={{ padding: '10px 14px', textAlign: 'left' }}
+                      >
+                        <div style={{ fontSize: '14px', fontWeight: 700 }}>{client.name}</div>
+                        <div
+                          style={{
+                            fontSize: '12px',
+                            color: isSelected ? '#FFFFFF' : '#B8A36E',
+                            marginTop: '2px',
+                          }}
+                        >
+                          {client.phone || client.email || `${client.totalCount} cita(s)`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {activeSearchedClient && (
+                  <div
+                    style={{
+                      backgroundColor: '#1E1E1E',
+                      border: '1px solid #2A2A2A',
+                      padding: '20px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '12px',
+                        paddingBottom: '16px',
+                        marginBottom: '20px',
+                        borderBottom: '1px solid #2A2A2A',
+                      }}
+                    >
+                      <div>
+                        <div
+                          style={{
+                            fontSize: '18px',
+                            fontWeight: 800,
+                            color: '#FFFFFF',
+                          }}
+                        >
+                          {activeSearchedClient.name}
+                        </div>
+                        <div style={{ fontSize: '13px', color: '#CCCCCC', marginTop: '4px' }}>
+                          {activeSearchedClient.phone ? `Tel: ${activeSearchedClient.phone}` : ''}
+                          {activeSearchedClient.phone && activeSearchedClient.email ? ' · ' : ''}
+                          {activeSearchedClient.email || ''}
+                        </div>
+                      </div>
+
+                      {activeSearchedClient.phone && (
+                        <a
+                          href={`https://wa.me/${formatWaPhone(
+                            activeSearchedClient.phone
+                          )}?text=${encodeURIComponent(
+                            `Hola ${activeSearchedClient.name}, te escribo de ${BARBER_CONFIG.brandName}.`
+                          )}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="btn-primary"
+                          style={{ padding: '10px 16px' }}
+                        >
+                          WhatsApp
+                        </a>
+                      )}
+                    </div>
+
+                    {/* CITAS PRÓXIMAS */}
+                    <div style={{ marginBottom: '24px' }}>
+                      <span
+                        className="booking-step-label"
+                        style={{ color: '#B8A36E', marginBottom: '12px' }}
+                      >
+                        Citas Próximas ({activeSearchedClient.upcomingAppts.length})
+                      </span>
+
+                      {activeSearchedClient.upcomingAppts.length === 0 ? (
+                        <p style={{ color: '#8E8E8E', fontSize: '13px' }}>
+                          No tiene citas próximas reservadas.
+                        </p>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {activeSearchedClient.upcomingAppts.map((appt) => {
+                            const dObj = new Date(appt.start_time);
+                            const dStr = dObj.toLocaleDateString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              weekday: 'long',
+                              day: 'numeric',
+                              month: 'short',
+                            });
+                            const tStr = dObj.toLocaleTimeString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            });
+                            return (
+                              <div
+                                key={`up-${appt.id}`}
+                                style={{
+                                  backgroundColor: '#141414',
+                                  border: '1px solid #B8A36E',
+                                  padding: '12px 14px',
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                }}
+                              >
+                                <div>
+                                  <strong style={{ color: '#FFFFFF', fontSize: '14px' }}>
+                                    {dStr.charAt(0).toUpperCase() + dStr.slice(1)} · {tStr}
+                                  </strong>
+                                  <div style={{ fontSize: '13px', color: '#B8A36E', marginTop: '2px' }}>
+                                    {appt.services?.name || 'Servicio'}
+                                  </div>
+                                </div>
+                                <span
+                                  style={{
+                                    backgroundColor: '#B8A36E',
+                                    color: '#FFFFFF',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    padding: '3px 8px',
+                                    textTransform: 'uppercase',
+                                  }}
+                                >
+                                  Próxima
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* HISTORIAL DE CITAS */}
+                    <div>
+                      <span
+                        className="booking-step-label"
+                        style={{ color: '#CCCCCC', marginBottom: '12px' }}
+                      >
+                        Historial de Citas ({activeSearchedClient.historyAppts.length})
+                      </span>
+
+                      {activeSearchedClient.historyAppts.length === 0 ? (
+                        <p style={{ color: '#8E8E8E', fontSize: '13px' }}>
+                          Sin citas anteriores registradas en el historial.
+                        </p>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                          {activeSearchedClient.historyAppts.map((appt) => {
+                            const dObj = new Date(appt.start_time);
+                            const dStr = dObj.toLocaleDateString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              weekday: 'short',
+                              day: 'numeric',
+                              month: 'short',
+                              year: 'numeric',
+                            });
+                            const tStr = dObj.toLocaleTimeString('es-ES', {
+                              timeZone: 'Europe/Madrid',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            });
+                            const isCancelled = appt.status === 'cancelled';
+
+                            return (
+                              <div
+                                key={`hist-${appt.id}`}
+                                style={{
+                                  backgroundColor: '#141414',
+                                  border: isCancelled
+                                    ? '1px solid #8B2635'
+                                    : '1px solid #2A2A2A',
+                                  padding: '12px 14px',
+                                  display: 'flex',
+                                  flexWrap: 'wrap',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  gap: '10px',
+                                }}
+                              >
+                                <div>
+                                  <strong style={{ color: '#FFFFFF', fontSize: '14px' }}>
+                                    {dStr.charAt(0).toUpperCase() + dStr.slice(1)} · {tStr}
+                                  </strong>
+                                  <div style={{ fontSize: '13px', color: '#CCCCCC', marginTop: '2px' }}>
+                                    {appt.services?.name || 'Servicio'}
+                                  </div>
+                                </div>
+                                <span
+                                  style={{
+                                    backgroundColor: isCancelled ? '#2A1215' : '#1E1E1E',
+                                    border: isCancelled
+                                      ? '1px solid #8B2635'
+                                      : '1px solid #2A2A2A',
+                                    color: isCancelled ? '#FF9AA2' : '#CCCCCC',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    padding: '3px 8px',
+                                    textTransform: 'uppercase',
+                                  }}
+                                >
+                                  {isCancelled ? 'Cancelada' : 'Completada / Pasada'}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 2. FULL-BLEED HERO */}
       <section
@@ -1849,9 +2371,19 @@ export default function BarberShopPage() {
                     Barbero
                   </span>
                 </div>
-                <button type="button" onClick={handleLogout} className="btn-outline">
-                  Cerrar Sesión
-                </button>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setClientSearchOpen(true)}
+                    className="btn-outline"
+                    style={{ borderColor: '#B8A36E', color: '#B8A36E' }}
+                  >
+                    🔍 Buscar Cliente
+                  </button>
+                  <button type="button" onClick={handleLogout} className="btn-outline">
+                    Cerrar Sesión
+                  </button>
+                </div>
               </div>
 
               {/* SINCRONIZACIÓN AUTOMÁTICA CON APPLE CALENDAR Y GOOGLE CALENDAR */}
