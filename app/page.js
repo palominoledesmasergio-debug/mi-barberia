@@ -622,14 +622,20 @@ export default function BarberShopPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [lightboxState, setLightboxState] = useState(null);
   const cortesHeadingRef = useRef(null);
+  const reservaHeadingRef = useRef(null);
   const [cortesUnderlined, setCortesUnderlined] = useState(false);
+  const [reservaUnderlined, setReservaUnderlined] = useState(false);
 
   useEffect(() => {
-    const el = cortesHeadingRef.current;
-    if (!el || cortesUnderlined) return;
+    const targets = [
+      { el: cortesHeadingRef.current, setVisible: setCortesUnderlined },
+      { el: reservaHeadingRef.current, setVisible: setReservaUnderlined },
+    ].filter((t) => Boolean(t.el));
+
+    if (targets.length === 0) return;
 
     if (typeof IntersectionObserver === 'undefined') {
-      setCortesUnderlined(true);
+      targets.forEach((t) => t.setVisible(true));
       return;
     }
 
@@ -637,17 +643,20 @@ export default function BarberShopPage() {
       (entries) => {
         entries.forEach((entry) => {
           if (entry.isIntersecting) {
-            setCortesUnderlined(true);
-            observer.disconnect();
+            const match = targets.find((t) => t.el === entry.target);
+            if (match) {
+              match.setVisible(true);
+              observer.unobserve(entry.target);
+            }
           }
         });
       },
       { threshold: 0.35 }
     );
 
-    observer.observe(el);
+    targets.forEach((t) => observer.observe(t.el));
     return () => observer.disconnect();
-  }, [cortesUnderlined]);
+  }, []);
   const [session, setSession] = useState(null);
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
