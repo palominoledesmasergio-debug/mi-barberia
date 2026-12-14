@@ -621,6 +621,33 @@ function GalleryCarouselCard({ item, onOpenLightbox }) {
 export default function BarberShopPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [lightboxState, setLightboxState] = useState(null);
+  const cortesHeadingRef = useRef(null);
+  const [cortesUnderlined, setCortesUnderlined] = useState(false);
+
+  useEffect(() => {
+    const el = cortesHeadingRef.current;
+    if (!el || cortesUnderlined) return;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      setCortesUnderlined(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            setCortesUnderlined(true);
+            observer.disconnect();
+          }
+        });
+      },
+      { threshold: 0.35 }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [cortesUnderlined]);
   const [session, setSession] = useState(null);
   const [services, setServices] = useState([]);
   const [selectedServiceId, setSelectedServiceId] = useState('');
@@ -1577,6 +1604,42 @@ export default function BarberShopPage() {
     <div>
       {/* ANIMACIONES SUAVES DE LA WEB Y MODALES */}
       <style jsx global>{`
+        @keyframes barberUnderlineDraw {
+          from {
+            transform: scaleX(0);
+          }
+          to {
+            transform: scaleX(1);
+          }
+        }
+
+        .cortes-underline-word {
+          position: relative;
+          display: inline-block;
+        }
+
+        .cortes-underline-word::after {
+          content: '';
+          position: absolute;
+          left: 0;
+          right: 0;
+          bottom: -5px;
+          height: 3.5px;
+          background-color: #B8A36E;
+          transform: scaleX(0);
+          transform-origin: left center;
+        }
+
+        .cortes-underline-word.is-visible::after {
+          animation: barberUnderlineDraw 1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .cortes-underline-word::after {
+            animation: none !important;
+            transform: scaleX(1) !important;
+          }
+        }
         @keyframes barberHeartbeat {
           0%, 100% {
             transform: scale(1);
@@ -2259,7 +2322,16 @@ export default function BarberShopPage() {
       <section id="galeria" className="section-charcoal">
         <div className="container-heritage">
           <div className="section-header-center">
-            <h2 className="section-h2">Galería de Cortes</h2>
+            <h2 ref={cortesHeadingRef} className="section-h2">
+              Galería de{' '}
+              <span
+                className={`cortes-underline-word ${
+                  cortesUnderlined ? 'is-visible' : ''
+                }`}
+              >
+                Cortes
+              </span>
+            </h2>
             <p className="section-subtitle">
               Desliza hacia los lados en cada estilo para ver varios cortes o pulsa una foto para ampliarla.
             </p>
