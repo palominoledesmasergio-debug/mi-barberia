@@ -10,14 +10,14 @@ import { TextGenerateEffect } from '../components/ui/text-generate-effect';
 const BARBER_CONFIG = {
   brandName: 'SERGIO BARBER',
   city: 'Alcalá la Real, Jaén',
-  address: 'Alcalá la Real, Jaén (23680)',
+  address: 'C/Angustias nº5',
   email: 'sergiobarber1207@gmail.com',
   notificationEmail: 'sergiopalominoledeama@gmail.com',
   adminEmails: ['palominoledesmasergio@gmail.com'],
   phoneDisplay: '+34 644 720 925',
   whatsappNumber: '34644720925',
-  instagramHandle: 'sergioo_barber',
-  instagramUrl: 'https://instagram.com/sergioo_barber',
+  instagramHandle: 'sergioo_baarber',
+  instagramUrl: 'https://instagram.com/sergioo_baarber',
   photos: {
     hero: '/images/hero.jpg',
     heroFallback:
