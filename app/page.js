@@ -10,7 +10,7 @@ import { TextGenerateEffect } from '../components/ui/text-generate-effect';
 const BARBER_CONFIG = {
   brandName: 'SERGIO BARBER',
   city: 'Alcalá la Real, Jaén',
-  address: 'C/Angustias nº5',
+  address: 'C. Angustias, 5, 23680 Alcalá la Real, Jaén',
   email: 'sergiobarber1207@gmail.com',
   notificationEmail: 'sergiopalominoledeama@gmail.com',
   adminEmails: ['palominoledesmasergio@gmail.com'],
@@ -4629,7 +4629,52 @@ export default function BarberShopPage() {
             <h2 className="section-h2" style={{ marginBottom: '12px' }}>
               Ubicación y Contacto
             </h2>
-            <p style={{ color: '#FFFFFF', marginBottom: '8px' }}>{BARBER_CONFIG.address}</p>
+            <p style={{ marginBottom: '16px' }}>
+              <a
+                href="https://www.google.com/maps/place/C.+Angustias,+5,+23680+Alcal%C3%A1+la+Real,+Ja%C3%A9n"
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  color: '#FFFFFF',
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  backgroundColor: '#1A1A1A',
+                  border: '1px solid #2A2A2A',
+                  padding: '12px 20px',
+                  transition: 'border-color 0.2s ease, background-color 0.2s ease',
+                }}
+                onMouseOver={(e) => {
+                  e.currentTarget.style.borderColor = '#B8A36E';
+                  e.currentTarget.style.backgroundColor = '#1E1E1E';
+                }}
+                onMouseOut={(e) => {
+                  e.currentTarget.style.borderColor = '#2A2A2A';
+                  e.currentTarget.style.backgroundColor = '#1A1A1A';
+                }}
+              >
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#B8A36E"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                  <circle cx="12" cy="10" r="3" />
+                </svg>
+                <span style={{ fontWeight: 600 }}>
+                  C. Angustias, 5, 23680 Alcalá la Real, Jaén
+                </span>
+                <span style={{ color: '#B8A36E', fontSize: '12px', marginLeft: '4px' }}>
+                  (Ver en Google Maps ↗)
+                </span>
+              </a>
+            </p>
             <p style={{ fontWeight: 700, color: '#B8A36E', marginBottom: '6px' }}>
               {BARBER_CONFIG.email}
             </p>
